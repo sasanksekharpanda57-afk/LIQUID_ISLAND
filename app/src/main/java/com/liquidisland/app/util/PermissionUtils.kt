@@ -23,7 +23,6 @@ data class PermissionStatus(
     val overlayGranted: Boolean = false,
     val notificationAccessGranted: Boolean = false,
     val batteryOptimizationIgnored: Boolean = false,
-    val postNotificationsGranted: Boolean = true,
     val mediaImagesGranted: Boolean = false,
     val bluetoothConnectGranted: Boolean = false,
     val usageStatsGranted: Boolean = false,
@@ -40,7 +39,6 @@ object PermissionUtils {
         overlayGranted = hasOverlayPermission(context),
         notificationAccessGranted = hasNotificationListenerPermission(context),
         batteryOptimizationIgnored = isIgnoringBatteryOptimizations(context),
-        postNotificationsGranted = hasPostNotificationsPermission(context),
         mediaImagesGranted = hasMediaImagesPermission(context),
         bluetoothConnectGranted = hasBluetoothConnectPermission(context),
         usageStatsGranted = hasUsageStatsPermission(context),
@@ -82,11 +80,6 @@ object PermissionUtils {
             SafeLog.e(TAG, "Failed checking battery optimization exemption", t)
             false
         }
-    }
-
-    fun hasPostNotificationsPermission(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-        return checkRuntime(context, Manifest.permission.POST_NOTIFICATIONS)
     }
 
     fun mediaImagesPermissionName(): String {

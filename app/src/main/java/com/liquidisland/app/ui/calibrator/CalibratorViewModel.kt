@@ -5,7 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import com.liquidisland.app.data.IslandStateHolder
 import com.liquidisland.app.data.ModuleSettings
 import com.liquidisland.app.data.PillConfig
-import com.liquidisland.app.service.OverlayForegroundService
+import com.liquidisland.app.service.IslandOverlayController
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -16,7 +16,7 @@ class CalibratorViewModel(application: Application) : AndroidViewModel(applicati
 
     val pillConfig: StateFlow<PillConfig> = IslandStateHolder.config
     val moduleSettings: StateFlow<ModuleSettings> = IslandStateHolder.settings
-    val isServiceRunning: StateFlow<Boolean> = OverlayForegroundService.isRunning
+    val isServiceRunning: StateFlow<Boolean> = IslandOverlayController.isRunning
 
     fun setXOffset(value: Float) = IslandStateHolder.updateConfig { it.copy(xOffsetDp = value) }
     fun setYOffset(value: Float) = IslandStateHolder.updateConfig { it.copy(yOffsetDp = value) }

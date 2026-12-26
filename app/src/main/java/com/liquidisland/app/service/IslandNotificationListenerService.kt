@@ -2,6 +2,7 @@ package com.liquidisland.app.service
 
 import android.app.Notification
 import android.content.ComponentName
+import android.content.res.Configuration
 import android.media.session.MediaSession
 import android.os.Build
 import android.service.notification.NotificationListenerService
@@ -13,10 +14,11 @@ import com.liquidisland.app.modules.OtpCatcherManager
 import com.liquidisland.app.util.SafeLog
 
 /**
- * NotificationListenerService powering:
- * 1. Active MediaSession observation & Brave Browser pause/dismissal fix (Phase 1)
- * 2. Offline OTP Catcher local notification parsing (Phase 2, zero INTERNET)
- * 3. Live Download Progress Ring mirroring ongoing progress bars (Phase 2)
+ * NotificationListenerService hosting the entire Liquid Island runtime with NO Foreground Service:
+ * 1. Hosts the interactive WindowManager Dynamic Island overlay via [IslandOverlayController]
+ * 2. Active MediaSession observation & Brave Browser pause/dismissal fix (Phase 1)
+ * 3. Offline OTP Catcher local notification parsing (Phase 2, zero INTERNET)
+ * 4. Live Download Progress Ring mirroring ongoing progress bars (Phase 2)
  */
 class IslandNotificationListenerService : NotificationListenerService() {
 
@@ -27,17 +29,28 @@ class IslandNotificationListenerService : NotificationListenerService() {
             val componentName = ComponentName(this, IslandNotificationListenerService::class.java)
             MediaSessionRepository.onListenerConnected(applicationContext, componentName)
             scanActiveNotifications()
-            SafeLog.d(TAG, "NotificationListener connected")
+            IslandOverlayController.bind(this)
+            SafeLog.d(TAG, "NotificationListener connected & overlay bound")
         } catch (t: Throwable) {
             SafeLog.e(TAG, "Error in onListenerConnected", t)
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        try {
+            IslandOverlayController.onConfigurationChanged(newConfig)
+        } catch (t: Throwable) {
+            SafeLog.w(TAG, "Error forwarding configuration change to overlay", t)
+        }
+    }
+
     override fun onListenerDisconnected() {
         try {
+            IslandOverlayController.unbind()
             MediaSessionRepository.onListenerDisconnected()
             DownloadProgressManager.clearAll()
-            SafeLog.d(TAG, "NotificationListener disconnected")
+            SafeLog.d(TAG, "NotificationListener disconnected & overlay unbound")
         } catch (t: Throwable) {
             SafeLog.e(TAG, "Error in onListenerDisconnected", t)
         }
@@ -115,6 +128,7 @@ class IslandNotificationListenerService : NotificationListenerService() {
 
     override fun onDestroy() {
         try {
+            IslandOverlayController.unbind()
             MediaSessionRepository.onListenerDisconnected()
             DownloadProgressManager.clearAll()
         } catch (t: Throwable) {

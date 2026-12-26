@@ -1,9 +1,5 @@
 package com.liquidisland.app.ui.setup
 
-import android.Manifest
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -89,12 +85,6 @@ fun SetupWizardScreen(
     val serviceError by viewModel.serviceError.collectAsState()
     val mediaState by viewModel.mediaState.collectAsState()
     val listenerConnected by viewModel.listenerConnected.collectAsState()
-
-    val postNotificationsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) {
-        viewModel.refreshPermissions()
-    }
 
     val scrollState = rememberScrollState()
 
@@ -197,12 +187,9 @@ fun SetupWizardScreen(
                                 viewModel.stopOverlay(context)
                             } else if (!permissions.overlayGranted) {
                                 PermissionUtils.openOverlaySettings(context)
+                            } else if (!permissions.notificationAccessGranted) {
+                                PermissionUtils.openNotificationListenerSettings(context)
                             } else {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    !permissions.postNotificationsGranted
-                                ) {
-                                    postNotificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
                                 viewModel.startOverlay(context)
                             }
                         },
@@ -223,8 +210,9 @@ fun SetupWizardScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = when {
-                                isRunning -> "Stop Service"
+                                isRunning -> "Stop Island"
                                 !permissions.overlayGranted -> "Grant Overlay"
+                                !permissions.notificationAccessGranted -> "Enable Access"
                                 else -> "Start Island"
                             },
                             fontWeight = FontWeight.SemiBold,
@@ -273,9 +261,9 @@ fun SetupWizardScreen(
             icon = Icons.Rounded.NotificationsActive,
             title = "Notification Access",
             description = if (listenerConnected && permissions.notificationAccessGranted) {
-                "Connected to MediaSessionManager for live & cached playback."
+                "Hosting the overlay directly with zero foreground notification."
             } else {
-                "Reads active MediaSessions so your music pill tracks Brave & music apps."
+                "Hosts the overlay & reads MediaSessions silently (no active-app notification)."
             },
             granted = permissions.notificationAccessGranted,
             actionLabel = if (permissions.notificationAccessGranted) "Manage" else "Enable",
@@ -285,7 +273,7 @@ fun SetupWizardScreen(
         PermissionCard(
             icon = Icons.Rounded.BatteryChargingFull,
             title = "Unrestricted Battery",
-            description = "Exempts the specialUse foreground service from aggressive background killing.",
+            description = "Keeps the notification-bound overlay alive reliably without battery killing.",
             granted = permissions.batteryOptimizationIgnored,
             actionLabel = if (permissions.batteryOptimizationIgnored) "Enabled" else "Allow",
             onClick = { PermissionUtils.openBatteryOptimizationSettings(context) }
@@ -296,42 +284,6 @@ fun SetupWizardScreen(
             RestrictedSettingsHelperCard(
                 onOpenAppInfo = { PermissionUtils.openAppInfoSettings(context) }
             )
-        }
-
-        // Optional Android 13+ POST_NOTIFICATIONS notice
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !permissions.postNotificationsGranted) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = SurfaceElevated,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, SurfaceBorder, RoundedCornerShape(16.dp))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Service Notification (Recommended)",
-                            color = TextPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "Lets Android show the low-priority Stop control.",
-                            color = TextSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                    TextButton(
-                        onClick = { postNotificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-                    ) {
-                        Text("Allow", color = AccentCyan, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
         }
 
         // Live / Cached Media Session Monitor

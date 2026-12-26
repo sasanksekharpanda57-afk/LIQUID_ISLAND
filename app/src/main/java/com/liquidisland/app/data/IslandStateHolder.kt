@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Process-wide single source of truth shared between:
- * - OverlayForegroundService (the real WindowManager system overlay)
+ * - IslandOverlayController (WindowManager overlay hosted in IslandNotificationListenerService)
  * - IslandNotificationListenerService (MediaSession, OTP, Downloads)
  * - SetupWizardScreen, CutoutCalibratorScreen, and ModulesScreen
  *
