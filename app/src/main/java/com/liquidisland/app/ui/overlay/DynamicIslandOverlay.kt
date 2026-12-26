@@ -2,6 +2,7 @@ package com.liquidisland.app.ui.overlay
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -65,21 +66,28 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -92,9 +100,11 @@ import com.liquidisland.app.data.MediaPillState
 import com.liquidisland.app.data.ModuleSettings
 import com.liquidisland.app.data.PillConfig
 import com.liquidisland.app.data.QuickReminder
+import com.liquidisland.app.data.VisualMode
 import com.liquidisland.app.modules.DockAppInfo
 import com.liquidisland.app.modules.DownloadProgressState
 import com.liquidisland.app.modules.FlashlightState
+import com.liquidisland.app.modules.LiquidGlassRenderer
 import com.liquidisland.app.modules.OtpPillState
 import com.liquidisland.app.modules.ScrubHudState
 import com.liquidisland.app.modules.ShelfScreenshot
@@ -103,6 +113,7 @@ import com.liquidisland.app.modules.SystemBannerState
 import com.liquidisland.app.modules.TimerState
 import com.liquidisland.app.ui.theme.AccentAmber
 import com.liquidisland.app.ui.theme.AccentCyan
+import kotlinx.coroutines.launch
 import com.liquidisland.app.ui.theme.AccentEmerald
 
 /**
@@ -194,9 +205,16 @@ fun DynamicIslandOverlay(
     onEdgeSwipeScrub: (EdgeSwipeMode, Float) -> Unit = { _, _ -> },
     isLocked: Boolean = false,
     swappedBubble: Boolean = false,
-    onSwapBubble: () -> Unit = {}
+    onSwapBubble: () -> Unit = {},
+    tiltX: Float = 0f,
+    tiltY: Float = 0f,
+    isScreenOn: Boolean = true
 ) {
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val visualMode = settings.visualMode
+    val glassRenderer = remember { LiquidGlassRenderer() }
+
     val enabledTabs = remember(settings) { buildEnabledTabs(settings) }
     val resolvedTab = if (activeTab in enabledTabs) activeTab else IslandTab.LIVE
 
@@ -234,6 +252,32 @@ fun DynamicIslandOverlay(
     }
 
     val showCompactBanner = mode == IslandMode.COMPACT && (scrubHud.visible || otpState.isActive || systemBanner.isActive)
+
+    // Battery guard: only run continuous AGSL shader clock when expanded (or banner active),
+    // screen is ON, and Visual Mode is Liquid Glass (Full).
+    val useAgslGlass = visualMode == VisualMode.LIQUID_GLASS && glassRenderer.isAvailable
+    val shouldTickShader = useAgslGlass && isScreenOn && (mode != IslandMode.COMPACT || showCompactBanner)
+
+    var shaderTimeSeconds by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(shouldTickShader) {
+        if (!shouldTickShader) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastNanos != 0L) {
+                    val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    shaderTimeSeconds = (shaderTimeSeconds + dt) % 60f
+                }
+                lastNanos = frameNanos
+            }
+        }
+    }
+
+    // Touch-origin liquid ripple state (updated on Initial pass without blocking click/drag)
+    var touchX by remember { mutableFloatStateOf(0f) }
+    var touchY by remember { mutableFloatStateOf(0f) }
+    val rippleProgress = remember { Animatable(0f) }
+
     val targetWidth = when {
         mode == IslandMode.EXTENDED -> 336.dp
         mode == IslandMode.EXPANDED -> 328.dp
@@ -284,6 +328,33 @@ fun DynamicIslandOverlay(
     val interactionSource = remember { MutableInteractionSource() }
     var swipeAccumulated by remember { mutableFloatStateOf(0f) }
 
+    val glassIntensity = when {
+        visualMode == VisualMode.SOLID_AMOLED -> 0f
+        mode != IslandMode.COMPACT || showCompactBanner -> 1f
+        hasAnyActivity -> 0.55f
+        else -> 0.22f
+    }
+
+    val rimBrush = remember(visualMode, glowColor, glowAlpha, hasAnyActivity, mode) {
+        when (visualMode) {
+            VisualMode.SOLID_AMOLED -> Brush.linearGradient(
+                colors = listOf(
+                    glowColor.copy(alpha = if (hasAnyActivity) glowAlpha * 0.9f else 0.12f),
+                    Color.White.copy(alpha = if (mode == IslandMode.COMPACT) 0.08f else 0.14f),
+                    glowColor.copy(alpha = if (hasAnyActivity) glowAlpha * 0.45f else 0.08f)
+                )
+            )
+            VisualMode.FROSTED_LITE, VisualMode.LIQUID_GLASS -> Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (mode == IslandMode.COMPACT) 0.20f else 0.44f),
+                    glowColor.copy(alpha = if (hasAnyActivity) glowAlpha * 0.85f else 0.20f),
+                    Color(0xFFFB7185).copy(alpha = if (mode == IslandMode.COMPACT) 0.08f else 0.20f),
+                    Color(0xFF38BDF8).copy(alpha = if (mode == IslandMode.COMPACT) 0.12f else 0.28f)
+                )
+            )
+        }
+    }
+
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -300,18 +371,111 @@ fun DynamicIslandOverlay(
                 )
                 .size(width = animatedWidth, height = animatedHeight)
                 .clip(shape)
-                .background(Color.Black)
-                .border(
-                    width = if (mode == IslandMode.COMPACT && !hasAnyActivity) 0.5.dp else 1.dp,
-                    brush = Brush.linearGradient(
+                .drawWithCache {
+                    val cornerPx = animatedCorner.toPx()
+                    val cornerRadius = CornerRadius(cornerPx, cornerPx)
+                    // Pre-allocated fallback frosted glass gradient (zero alloc inside onDrawBehind)
+                    val frostedBrush = Brush.linearGradient(
                         colors = listOf(
-                            glowColor.copy(alpha = if (hasAnyActivity) glowAlpha * 0.9f else 0.12f),
-                            Color.White.copy(alpha = if (mode == IslandMode.COMPACT) 0.08f else 0.14f),
-                            glowColor.copy(alpha = if (hasAnyActivity) glowAlpha * 0.45f else 0.08f)
-                        )
-                    ),
+                            Color(0xCC121620),
+                            Color(0xB8090B12),
+                            Color(0xCC111622)
+                        ),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height)
+                    )
+                    val frostedTintBrush = Brush.radialGradient(
+                        colors = listOf(
+                            glowColor.copy(alpha = if (hasAnyActivity) glowAlpha * 0.32f else 0.12f),
+                            Color.Transparent
+                        ),
+                        center = Offset(
+                            size.width * (0.5f + tiltX * 0.28f),
+                            size.height * (0.25f + tiltY * 0.20f)
+                        ),
+                        radius = size.maxDimension * 0.85f
+                    )
+                    val specularTopBrush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (mode == IslandMode.COMPACT) 0.10f else 0.20f),
+                            Color.Transparent
+                        ),
+                        startY = 0f,
+                        endY = size.height * 0.45f
+                    )
+
+                    onDrawBehind {
+                        when (visualMode) {
+                            VisualMode.SOLID_AMOLED -> {
+                                drawRoundRect(color = Color.Black, cornerRadius = cornerRadius)
+                            }
+
+                            VisualMode.FROSTED_LITE -> {
+                                drawRoundRect(brush = frostedBrush, cornerRadius = cornerRadius)
+                                drawRoundRect(brush = frostedTintBrush, cornerRadius = cornerRadius)
+                                drawRoundRect(brush = specularTopBrush, cornerRadius = cornerRadius)
+                            }
+
+                            VisualMode.LIQUID_GLASS -> {
+                                val shaderBrush = if (isScreenOn) {
+                                    glassRenderer.updateAndGetBrush(
+                                        widthPx = size.width,
+                                        heightPx = size.height,
+                                        cornerRadiusPx = cornerPx,
+                                        tintRed = glowColor.red,
+                                        tintGreen = glowColor.green,
+                                        tintBlue = glowColor.blue,
+                                        tintAlpha = 1f,
+                                        tiltX = tiltX,
+                                        tiltY = tiltY,
+                                        touchX = if (touchX > 0f) touchX else size.width * 0.5f,
+                                        touchY = if (touchY > 0f) touchY else size.height * 0.5f,
+                                        rippleProgress = rippleProgress.value,
+                                        timeSeconds = shaderTimeSeconds,
+                                        glassIntensity = glassIntensity
+                                    )
+                                } else {
+                                    null
+                                }
+
+                                if (shaderBrush != null) {
+                                    drawRoundRect(brush = shaderBrush, cornerRadius = cornerRadius)
+                                } else {
+                                    // Silent crash-proof fallback to Frosted Glass gradient
+                                    drawRoundRect(brush = frostedBrush, cornerRadius = cornerRadius)
+                                    drawRoundRect(brush = frostedTintBrush, cornerRadius = cornerRadius)
+                                    drawRoundRect(brush = specularTopBrush, cornerRadius = cornerRadius)
+                                }
+                            }
+                        }
+                    }
+                }
+                .border(
+                    width = if (mode == IslandMode.COMPACT && !hasAnyActivity) 0.6.dp else 1.dp,
+                    brush = rimBrush,
                     shape = shape
                 )
+                .pointerInput(visualMode, isScreenOn) {
+                    if (visualMode != VisualMode.LIQUID_GLASS || !isScreenOn) return@pointerInput
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val down = event.changes.firstOrNull { it.changedToDownIgnoreConsumed() }
+                            if (down != null) {
+                                touchX = down.position.x
+                                touchY = down.position.y
+                                scope.launch {
+                                    rippleProgress.snapTo(0.01f)
+                                    rippleProgress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(durationMillis = 560, easing = LinearEasing)
+                                    )
+                                    rippleProgress.snapTo(0f)
+                                }
+                            }
+                        }
+                    }
+                }
                 .pointerInput(mode, settings, enabledTabs, resolvedTab) {
                     detectHorizontalDragGestures(
                         onDragStart = { swipeAccumulated = 0f },
@@ -354,8 +518,8 @@ fun DynamicIslandOverlay(
                     }
                 )
         ) {
-            // Subtle radial ambient glow
-            if (hasAnyActivity && glowAlpha > 0.01f) {
+            // Subtle radial ambient glow (AMOLED mode only; glass modes render tint inside shader/cache)
+            if (visualMode == VisualMode.SOLID_AMOLED && hasAnyActivity && glowAlpha > 0.01f) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

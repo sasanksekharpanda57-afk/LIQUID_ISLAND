@@ -69,6 +69,11 @@ fun CutoutCalibratorScreen(
     val config by viewModel.pillConfig.collectAsState()
     val isServiceRunning by viewModel.isServiceRunning.collectAsState()
     val mediaState by MediaSessionRepository.mediaState.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val moduleSettings by remember(context) {
+        (context.applicationContext as com.liquidisland.app.LiquidIslandApp)
+            .moduleSettingsRepository.settingsFlow
+    }.collectAsState(initial = com.liquidisland.app.data.ModuleSettings())
 
     var previewMode by remember { mutableStateOf(IslandMode.COMPACT) }
 
@@ -181,6 +186,7 @@ fun CutoutCalibratorScreen(
                             statusHint = "Tap to expand • Long-press to extend"
                         ),
                         mode = previewMode,
+                        settings = moduleSettings,
                         onTap = {
                             previewMode = when (previewMode) {
                                 IslandMode.COMPACT -> IslandMode.EXPANDED

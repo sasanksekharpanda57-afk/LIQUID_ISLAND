@@ -45,10 +45,36 @@ enum class AppDockSource(val label: String) {
 }
 
 /**
+ * Visual rendering style for the Dynamic Island pill overlay.
+ */
+enum class VisualMode(val label: String, val subtitle: String) {
+    LIQUID_GLASS(
+        "Liquid Glass (Full)",
+        "API 33+ AGSL shader, blur behind, gyro specular & touch ripple"
+    ),
+    FROSTED_LITE(
+        "Frosted Glass (Lite)",
+        "Translucent gradient glass with static specular rim (low power)"
+    ),
+    SOLID_AMOLED(
+        "Solid AMOLED Black",
+        "Pure #000000 black pill (zero shader & blur overhead)"
+    );
+
+    companion object {
+        fun fromName(raw: String?): VisualMode =
+            entries.firstOrNull { it.name == raw } ?: LIQUID_GLASS
+    }
+}
+
+/**
  * Modular feature toggles and user preferences persisted in Preferences DataStore.
  * Every Phase 2 feature can be independently toggled ON/OFF without affecting Phase 1.
  */
 data class ModuleSettings(
+    // Visual rendering mode
+    val visualMode: VisualMode = VisualMode.LIQUID_GLASS,
+
     // Module 1: Shelf & Clipboard
     val screenshotShelfEnabled: Boolean = true,
     val clipboardCatcherEnabled: Boolean = true,

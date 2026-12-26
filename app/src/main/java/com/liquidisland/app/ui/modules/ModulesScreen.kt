@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -73,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import com.liquidisland.app.data.AppDockSource
 import com.liquidisland.app.data.DoubleTapAction
 import com.liquidisland.app.data.EdgeSwipeMode
+import com.liquidisland.app.data.VisualMode
 import com.liquidisland.app.modules.EssentialSpaceHelper
 import com.liquidisland.app.modules.QuickActionsManager
 import com.liquidisland.app.ui.theme.AccentAmber
@@ -144,6 +146,84 @@ fun ModulesScreen(
                 color = TextSecondary,
                 fontSize = 12.sp
             )
+        }
+
+        // Section 0: Visual Mode (Liquid Glass / Frosted Lite / Solid AMOLED)
+        SectionLabel("VISUAL MODE")
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = SurfaceElevated,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, AccentCyan.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = AccentCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Island Surface Style",
+                        color = TextPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                VisualMode.entries.forEach { modeOption ->
+                    val selected = settings.visualMode == modeOption
+                    Surface(
+                        onClick = { viewModel.setVisualMode(modeOption) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) AccentCyan.copy(alpha = 0.16f) else SurfaceCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) AccentCyan.copy(alpha = 0.65f) else SurfaceBorder,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = modeOption.label,
+                                    color = if (selected) AccentCyan else TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = modeOption.subtitle,
+                                    color = TextSecondary,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 14.sp
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = AccentCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Section 1: Drop Shelf & Clipboard

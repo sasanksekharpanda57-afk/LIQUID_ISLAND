@@ -28,12 +28,24 @@ object PoliteModeMonitor {
     private val _isLandscape = MutableStateFlow(false)
     val isLandscape: StateFlow<Boolean> = _isLandscape.asStateFlow()
 
+    private val _isScreenOn = MutableStateFlow(true)
+    val isScreenOn: StateFlow<Boolean> = _isScreenOn.asStateFlow()
+
     private var registered = false
     private var appContext: Context? = null
 
     private val lockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (context == null) return
+            if (context == null || intent == null) return
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    _isScreenOn.value = false
+                    GyroSpecularSensor.unregisterSafely()
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    _isScreenOn.value = true
+                }
+            }
             refreshLockState(context)
         }
     }
@@ -41,6 +53,10 @@ object PoliteModeMonitor {
     fun start(context: Context) {
         appContext = context.applicationContext
         refreshLockState(context.applicationContext)
+        _isScreenOn.value = runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            pm?.isInteractive != false
+        }.getOrDefault(true)
         updateConfiguration(context.resources.configuration)
         if (registered) return
         try {

@@ -63,6 +63,7 @@ class ModulesViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { settingsRepo.update(transform) }
     }
 
+    fun setVisualMode(mode: com.liquidisland.app.data.VisualMode) = updateSettings { it.copy(visualMode = mode) }
     fun setDoubleTapAction(action: DoubleTapAction) = updateSettings { it.copy(doubleTapAction = action) }
     fun setEdgeSwipeLeft(mode: EdgeSwipeMode) = updateSettings { it.copy(edgeSwipeLeftMode = mode) }
     fun setEdgeSwipeRight(mode: EdgeSwipeMode) = updateSettings { it.copy(edgeSwipeRightMode = mode) }

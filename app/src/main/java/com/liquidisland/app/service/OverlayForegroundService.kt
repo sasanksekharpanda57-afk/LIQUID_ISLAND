@@ -39,11 +39,13 @@ import com.liquidisland.app.data.ModuleSettingsRepository
 import com.liquidisland.app.data.PillConfig
 import com.liquidisland.app.data.PillConfigRepository
 import com.liquidisland.app.data.ReminderRepository
+import com.liquidisland.app.data.VisualMode
 import com.liquidisland.app.modules.AppDockManager
 import com.liquidisland.app.modules.ClipboardCatcherManager
 import com.liquidisland.app.modules.DockAppInfo
 import com.liquidisland.app.modules.DownloadProgressManager
 import com.liquidisland.app.modules.FlashlightManager
+import com.liquidisland.app.modules.GyroSpecularSensor
 import com.liquidisland.app.modules.OtpCatcherManager
 import com.liquidisland.app.modules.PoliteModeMonitor
 import com.liquidisland.app.modules.QuickActionsManager
@@ -144,6 +146,7 @@ class OverlayForegroundService : Service() {
 
     override fun onDestroy() {
         shrinkWindowJob?.cancel()
+        GyroSpecularSensor.unregisterSafely()
         detachOverlaySafely()
         ScreenshotShelfManager.stopObserving()
         ClipboardCatcherManager.stop()
@@ -172,7 +175,15 @@ class OverlayForegroundService : Service() {
             moduleSettingsRepository.settingsFlow.collect { settings ->
                 currentSettings = settings
                 applyModuleSettings(settings)
+                syncGyroSensorState()
                 updateVisibilityForPoliteMode()
+                updateLayoutParamsSafely(islandMode.value)
+            }
+        }
+
+        serviceScope.launch {
+            PoliteModeMonitor.isScreenOn.collect {
+                syncGyroSensorState()
             }
         }
 
@@ -193,6 +204,7 @@ class OverlayForegroundService : Service() {
 
         serviceScope.launch {
             combine(islandMode, activeTab) { mode, tab -> mode to tab }.collect { (mode, _) ->
+                syncGyroSensorState()
                 if (mode == IslandMode.COMPACT) {
                     shrinkWindowJob?.cancel()
                     shrinkWindowJob = serviceScope.launch {
@@ -207,6 +219,14 @@ class OverlayForegroundService : Service() {
                 }
             }
         }
+    }
+
+    private fun syncGyroSensorState() {
+        val shouldRunGyro = overlayView != null &&
+            PoliteModeMonitor.isScreenOn.value &&
+            currentSettings.visualMode == VisualMode.LIQUID_GLASS &&
+            islandMode.value != IslandMode.COMPACT
+        GyroSpecularSensor.setActive(applicationContext, shouldRunGyro)
     }
 
     private fun applyModuleSettings(settings: ModuleSettings) {
@@ -314,6 +334,8 @@ class OverlayForegroundService : Service() {
                     val systemBanner by SystemEventsMonitor.bannerState.collectAsState()
                     val scrubHud by QuickActionsManager.scrubHud.collectAsState()
                     val isLocked by PoliteModeMonitor.isDeviceLocked.collectAsState()
+                    val isScreenOn by PoliteModeMonitor.isScreenOn.collectAsState()
+                    val tilt by GyroSpecularSensor.tilt.collectAsState()
                     val swapped by swappedBubble.collectAsState()
 
                     Box(
@@ -418,7 +440,10 @@ class OverlayForegroundService : Service() {
                             },
                             isLocked = isLocked,
                             swappedBubble = swapped,
-                            onSwapBubble = { swappedBubble.value = !swappedBubble.value }
+                            onSwapBubble = { swappedBubble.value = !swappedBubble.value },
+                            tiltX = tilt.first,
+                            tiltY = tilt.second,
+                            isScreenOn = isScreenOn
                         )
                     }
                 }
@@ -480,6 +505,7 @@ class OverlayForegroundService : Service() {
     }
 
     private fun detachOverlaySafely() {
+        GyroSpecularSensor.unregisterSafely()
         val view = overlayView
         val owner = overlayLifecycleOwner
         overlayView = null
@@ -540,6 +566,17 @@ class OverlayForegroundService : Service() {
             activeTab.value == IslandTab.NOTE &&
             currentSettings.essentialBridgeEnabled
 
+        // Hardware cross-window blur behind (20-30px balanced radius) only when expanded in Liquid Glass mode.
+        val crossWindowBlurAllowed = try {
+            windowManager?.isCrossWindowBlurEnabled == true
+        } catch (t: Throwable) {
+            SafeLog.w(TAG, "Unable to query isCrossWindowBlurEnabled", t)
+            false
+        }
+        val enableBlurBehind = crossWindowBlurAllowed &&
+            mode != IslandMode.COMPACT &&
+            currentSettings.visualMode == VisualMode.LIQUID_GLASS
+
         var flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
@@ -547,6 +584,9 @@ class OverlayForegroundService : Service() {
 
         if (!allowKeyboardInput) {
             flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+        if (enableBlurBehind) {
+            flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
         }
 
         return WindowManager.LayoutParams(
@@ -560,6 +600,11 @@ class OverlayForegroundService : Service() {
             x = (config.xOffsetDp * density).roundToInt()
             y = ((config.yOffsetDp - glowPaddingDp / 2f) * density).roundToInt()
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            try {
+                blurBehindRadius = if (enableBlurBehind) BLUR_BEHIND_RADIUS_PX else 0
+            } catch (t: Throwable) {
+                SafeLog.w(TAG, "Unable to set blurBehindRadius", t)
+            }
             title = "LiquidIslandOverlay"
         }
     }
@@ -630,6 +675,7 @@ class OverlayForegroundService : Service() {
         private const val CHANNEL_ID = "liquid_island_overlay_channel"
         private const val NOTIFICATION_ID = 1001
         private const val COLLAPSE_RESIZE_DELAY_MS = 380L
+        private const val BLUR_BEHIND_RADIUS_PX = 24
 
         const val ACTION_START = "com.liquidisland.app.action.START_OVERLAY"
         const val ACTION_STOP = "com.liquidisland.app.action.STOP_OVERLAY"

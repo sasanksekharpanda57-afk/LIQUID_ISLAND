@@ -25,6 +25,7 @@ private val Context.moduleSettingsDataStore: DataStore<Preferences> by preferenc
 class ModuleSettingsRepository(private val context: Context) {
 
     private object Keys {
+        val VISUAL_MODE = stringPreferencesKey("mod_visual_mode")
         val SCREENSHOT_SHELF = booleanPreferencesKey("mod_screenshot_shelf")
         val CLIPBOARD_CATCHER = booleanPreferencesKey("mod_clipboard_catcher")
         val ESSENTIAL_BRIDGE = booleanPreferencesKey("mod_essential_bridge")
@@ -63,6 +64,7 @@ class ModuleSettingsRepository(private val context: Context) {
         try {
             context.moduleSettingsDataStore.edit { prefs ->
                 val updated = transform(prefs.toModuleSettings())
+                prefs[Keys.VISUAL_MODE] = updated.visualMode.name
                 prefs[Keys.SCREENSHOT_SHELF] = updated.screenshotShelfEnabled
                 prefs[Keys.CLIPBOARD_CATCHER] = updated.clipboardCatcherEnabled
                 prefs[Keys.ESSENTIAL_BRIDGE] = updated.essentialBridgeEnabled
@@ -102,6 +104,7 @@ class ModuleSettingsRepository(private val context: Context) {
             .filter { it.isNotEmpty() }
             .distinct()
         return ModuleSettings(
+            visualMode = VisualMode.fromName(this[Keys.VISUAL_MODE]),
             screenshotShelfEnabled = this[Keys.SCREENSHOT_SHELF] ?: true,
             clipboardCatcherEnabled = this[Keys.CLIPBOARD_CATCHER] ?: true,
             essentialBridgeEnabled = this[Keys.ESSENTIAL_BRIDGE] ?: true,
