@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="island_black">#FF000000</color>
+    <color name="obsidian_bg">#FF050507</color>
+    <color name="launcher_bg">#FF07070A</color>
+    <color name="launcher_fg">#FFFFFFFF</color>
+</resources>

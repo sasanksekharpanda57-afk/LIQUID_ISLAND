@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Liquid Island</string>
+    <string name="notification_listener_label">Liquid Island Media Access</string>
+    <string name="fgs_channel_name">Dynamic Island Overlay</string>
+    <string name="fgs_channel_description">Keeps the cutout-aware Dynamic Island overlay running reliably.</string>
+    <string name="fgs_notification_title">Liquid Island Active</string>
+    <string name="fgs_notification_text">Overlay pill is ready over your camera cutout.</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_open">Settings</string>
+</resources>

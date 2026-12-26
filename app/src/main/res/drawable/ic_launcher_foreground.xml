@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Sleek Liquid Island pill mark -->
+    <path
+        android:fillColor="#FF1F2937"
+        android:pathData="M24,42h60a12,12 0,0 1,12 12v0a12,12 0,0 1,-12 12h-60a12,12 0,0 1,-12 -12v0a12,12 0,0 1,12 -12z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M26,44h56a10,10 0,0 1,10 10v0a10,10 0,0 1,-10 10h-56a10,10 0,0 1,-10 -10v0a10,10 0,0 1,10 -10z" />
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M34,54m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M71,50h2.5v8h-2.5zM76,47.5h2.5v13h-2.5zM81,51.5h2.5v5h-2.5z" />
+</vector>

@@ -1,0 +1,457 @@
+package com.liquidisland.app.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.PixelFormat
+import android.os.Build
+import android.os.IBinder
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.liquidisland.app.MainActivity
+import com.liquidisland.app.R
+import com.liquidisland.app.data.MediaSessionRepository
+import com.liquidisland.app.data.PillConfig
+import com.liquidisland.app.data.PillConfigRepository
+import com.liquidisland.app.ui.overlay.DynamicIslandOverlay
+import com.liquidisland.app.ui.overlay.IslandMode
+import com.liquidisland.app.util.PermissionUtils
+import com.liquidisland.app.util.SafeLog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+/**
+ * specialUse Foreground Service hosting the hardware-accelerated, cutout-aware
+ * Dynamic Island WindowManager overlay pill.
+ *
+ * All WindowManager, ForegroundService, and permission transitions are strictly guarded
+ * against crashes (e.g., revoked overlay permission, BadTokenException, dead binder).
+ */
+class OverlayForegroundService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var windowManager: WindowManager? = null
+    private var overlayView: ComposeView? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+    private var overlayLifecycleOwner: OverlayLifecycleOwner? = null
+
+    private lateinit var configRepository: PillConfigRepository
+    private val islandMode = MutableStateFlow(IslandMode.COMPACT)
+    private var currentConfig: PillConfig = PillConfig()
+    private var shrinkWindowJob: Job? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        configRepository = PillConfigRepository(applicationContext)
+        MediaSessionRepository.init(applicationContext)
+        ensureNotificationChannel()
+        startForegroundSafely()
+        _isRunning.value = true
+        _lastError.value = null
+
+        windowManager = runCatching {
+            getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        }.getOrNull()
+
+        observeConfigAndMode()
+        SafeLog.d(TAG, "OverlayForegroundService created")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                SafeLog.d(TAG, "Received ACTION_STOP")
+                stopSelfSafely()
+                return START_NOT_STICKY
+            }
+
+            else -> {
+                startForegroundSafely()
+                attachOrUpdateOverlaySafely()
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        shrinkWindowJob?.cancel()
+        detachOverlaySafely()
+        serviceScope.cancel()
+        _isRunning.value = false
+        SafeLog.d(TAG, "OverlayForegroundService destroyed")
+        super.onDestroy()
+    }
+
+    private fun observeConfigAndMode() {
+        serviceScope.launch {
+            configRepository.configFlow.collect { config ->
+                currentConfig = config
+                if (!config.overlayEnabled) {
+                    detachOverlaySafely()
+                } else {
+                    attachOrUpdateOverlaySafely()
+                }
+            }
+        }
+
+        serviceScope.launch {
+            islandMode.collect { mode ->
+                if (mode == IslandMode.COMPACT) {
+                    // Wait for the spring collapse animation to finish before shrinking WindowManager bounds.
+                    shrinkWindowJob?.cancel()
+                    shrinkWindowJob = serviceScope.launch {
+                        delay(COLLAPSE_RESIZE_DELAY_MS)
+                        if (islandMode.value == IslandMode.COMPACT) {
+                            updateLayoutParamsSafely(IslandMode.COMPACT)
+                        }
+                    }
+                } else {
+                    shrinkWindowJob?.cancel()
+                    updateLayoutParamsSafely(mode)
+                }
+            }
+        }
+    }
+
+    private fun startForegroundSafely() {
+        try {
+            val notification = buildNotification()
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+        } catch (t: Throwable) {
+            SafeLog.e(TAG, "Failed entering foreground state", t)
+            _lastError.value = "Could not start foreground service: ${t.localizedMessage ?: t.javaClass.simpleName}"
+            stopSelfSafely()
+        }
+    }
+
+    private fun attachOrUpdateOverlaySafely() {
+        if (!currentConfig.overlayEnabled) {
+            detachOverlaySafely()
+            return
+        }
+        if (!PermissionUtils.hasOverlayPermission(this)) {
+            SafeLog.w(TAG, "Overlay permission missing or revoked; detaching pill safely")
+            _lastError.value = "Overlay permission revoked. Re-enable Draw over other apps."
+            detachOverlaySafely()
+            return
+        }
+
+        _lastError.value = null
+        if (overlayView == null) {
+            createAndAttachOverlaySafely()
+        } else {
+            updateLayoutParamsSafely(islandMode.value)
+        }
+    }
+
+    private fun createAndAttachOverlaySafely() {
+        val wm = windowManager ?: run {
+            _lastError.value = "WindowManager unavailable."
+            return
+        }
+
+        try {
+            val lifecycleOwner = OverlayLifecycleOwner().apply {
+                onCreate()
+                onStart()
+                onResume()
+            }
+
+            val composeView = ComposeView(this).apply {
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                setViewTreeLifecycleOwner(lifecycleOwner)
+                setViewTreeViewModelStoreOwner(lifecycleOwner)
+                setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+
+                setContent {
+                    val config by configRepository.configFlow.collectAsState(initial = currentConfig)
+                    val mediaState by MediaSessionRepository.mediaState.collectAsState()
+                    val mode by islandMode.collectAsState()
+
+                    Box(
+                        modifier = Modifier.wrapContentSize(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        DynamicIslandOverlay(
+                            config = config,
+                            mediaState = mediaState,
+                            mode = mode,
+                            onTap = {
+                                islandMode.value = when (islandMode.value) {
+                                    IslandMode.COMPACT -> IslandMode.EXPANDED
+                                    IslandMode.EXPANDED -> IslandMode.COMPACT
+                                    IslandMode.EXTENDED -> IslandMode.COMPACT
+                                }
+                            },
+                            onLongPress = {
+                                islandMode.value = when (islandMode.value) {
+                                    IslandMode.COMPACT, IslandMode.EXPANDED -> IslandMode.EXTENDED
+                                    IslandMode.EXTENDED -> IslandMode.COMPACT
+                                }
+                            },
+                            onPlayPause = {
+                                MediaSessionRepository.onPlayPauseClicked(applicationContext)
+                            },
+                            onNext = {
+                                MediaSessionRepository.onNextClicked(applicationContext)
+                            },
+                            onPrevious = {
+                                MediaSessionRepository.onPreviousClicked(applicationContext)
+                            },
+                            onOpenApp = {
+                                MediaSessionRepository.openActiveApp(applicationContext)
+                                islandMode.value = IslandMode.COMPACT
+                            },
+                            onUnpin = {
+                                MediaSessionRepository.unpinCachedMedia()
+                                islandMode.value = IslandMode.COMPACT
+                            },
+                            onCollapse = {
+                                islandMode.value = IslandMode.COMPACT
+                            }
+                        )
+                    }
+                }
+            }
+
+            val params = buildLayoutParams(currentConfig, islandMode.value)
+            wm.addView(composeView, params)
+
+            overlayLifecycleOwner = lifecycleOwner
+            overlayView = composeView
+            layoutParams = params
+            SafeLog.d(TAG, "Overlay view attached with hardware acceleration")
+        } catch (t: Throwable) {
+            SafeLog.e(TAG, "Failed adding overlay view to WindowManager", t)
+            _lastError.value = "Overlay attach error: ${t.localizedMessage ?: t.javaClass.simpleName}"
+            detachOverlaySafely()
+        }
+    }
+
+    private fun updateLayoutParamsSafely(mode: IslandMode) {
+        val wm = windowManager ?: return
+        val view = overlayView ?: return
+        if (!PermissionUtils.hasOverlayPermission(this)) {
+            detachOverlaySafely()
+            return
+        }
+
+        try {
+            val updated = buildLayoutParams(currentConfig, mode)
+            layoutParams = updated
+            wm.updateViewLayout(view, updated)
+        } catch (t: Throwable) {
+            SafeLog.w(TAG, "Failed updating overlay layout params", t)
+        }
+    }
+
+    private fun detachOverlaySafely() {
+        val view = overlayView
+        val owner = overlayLifecycleOwner
+        overlayView = null
+        overlayLifecycleOwner = null
+        layoutParams = null
+
+        if (view != null) {
+            try {
+                windowManager?.removeViewImmediate(view)
+            } catch (t: Throwable) {
+                SafeLog.w(TAG, "Failed removing overlay view cleanly", t)
+                try {
+                    windowManager?.removeView(view)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        if (owner != null) {
+            try {
+                owner.onPause()
+                owner.onStop()
+                owner.onDestroy()
+            } catch (t: Throwable) {
+                SafeLog.w(TAG, "Error destroying OverlayLifecycleOwner", t)
+            }
+        }
+    }
+
+    private fun buildLayoutParams(config: PillConfig, mode: IslandMode): WindowManager.LayoutParams {
+        val density = resources.displayMetrics.density
+        val glowPaddingDp = if (mode == IslandMode.COMPACT) 8f else 20f
+        val targetWidthDp = when (mode) {
+            IslandMode.COMPACT -> config.widthDp + glowPaddingDp
+            IslandMode.EXPANDED -> 320f + glowPaddingDp
+            IslandMode.EXTENDED -> 332f + glowPaddingDp
+        }
+        val targetHeightDp = when (mode) {
+            IslandMode.COMPACT -> config.heightDp + glowPaddingDp
+            IslandMode.EXPANDED -> 132f + glowPaddingDp
+            IslandMode.EXTENDED -> 182f + glowPaddingDp
+        }
+
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+
+        return WindowManager.LayoutParams(
+            (targetWidthDp * density).roundToInt(),
+            (targetHeightDp * density).roundToInt(),
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            flags,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            x = (config.xOffsetDp * density).roundToInt()
+            y = ((config.yOffsetDp - glowPaddingDp / 2f) * density).roundToInt()
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            title = "LiquidIslandOverlay"
+        }
+    }
+
+    private fun ensureNotificationChannel() {
+        try {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.fgs_channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = getString(R.string.fgs_channel_description)
+                setShowBadge(false)
+            }
+            manager.createNotificationChannel(channel)
+        } catch (t: Throwable) {
+            SafeLog.w(TAG, "Failed creating foreground notification channel", t)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(this, OverlayForegroundService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(getString(R.string.fgs_notification_title))
+            .setContentText(getString(R.string.fgs_notification_text))
+            .setContentIntent(openPendingIntent)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(0, getString(R.string.action_open), openPendingIntent)
+            .addAction(0, getString(R.string.action_stop), stopPendingIntent)
+            .build()
+    }
+
+    private fun stopSelfSafely() {
+        try {
+            detachOverlaySafely()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        } catch (t: Throwable) {
+            SafeLog.w(TAG, "Error during stopSelfSafely", t)
+        }
+    }
+
+    companion object {
+        private const val TAG = "OverlayFGS"
+        private const val CHANNEL_ID = "liquid_island_overlay_channel"
+        private const val NOTIFICATION_ID = 1001
+        private const val COLLAPSE_RESIZE_DELAY_MS = 380L
+
+        const val ACTION_START = "com.liquidisland.app.action.START_OVERLAY"
+        const val ACTION_STOP = "com.liquidisland.app.action.STOP_OVERLAY"
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        private val _lastError = MutableStateFlow<String?>(null)
+        val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+        fun start(context: Context): Boolean {
+            if (!PermissionUtils.hasOverlayPermission(context)) {
+                _lastError.value = "Grant Overlay permission before starting the service."
+                return false
+            }
+            return try {
+                val intent = Intent(context, OverlayForegroundService::class.java).apply {
+                    action = ACTION_START
+                }
+                ContextCompat.startForegroundService(context, intent)
+                true
+            } catch (t: Throwable) {
+                SafeLog.e(TAG, "Failed starting OverlayForegroundService", t)
+                _lastError.value = "Could not start service: ${t.localizedMessage ?: t.javaClass.simpleName}"
+                false
+            }
+        }
+
+        fun stop(context: Context) {
+            try {
+                val intent = Intent(context, OverlayForegroundService::class.java).apply {
+                    action = ACTION_STOP
+                }
+                context.stopService(intent)
+                _isRunning.value = false
+            } catch (t: Throwable) {
+                SafeLog.w(TAG, "Failed stopping OverlayForegroundService", t)
+            }
+        }
+    }
+}
