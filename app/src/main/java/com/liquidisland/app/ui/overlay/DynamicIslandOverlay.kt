@@ -208,7 +208,8 @@ fun DynamicIslandOverlay(
     onSwapBubble: () -> Unit = {},
     tiltX: Float = 0f,
     tiltY: Float = 0f,
-    isScreenOn: Boolean = true
+    isScreenOn: Boolean = true,
+    onNoteInputFocusChanged: (Boolean) -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -628,7 +629,8 @@ fun DynamicIslandOverlay(
                         onPrevious = onPrevious,
                         onOpenApp = onOpenApp,
                         onUnpin = onUnpin,
-                        onCollapse = onCollapse
+                        onCollapse = onCollapse,
+                        onNoteInputFocusChanged = onNoteInputFocusChanged
                     )
                 }
             }
@@ -949,7 +951,8 @@ private fun ExpandedTabbedContent(
     onPrevious: () -> Unit,
     onOpenApp: () -> Unit,
     onUnpin: () -> Unit,
-    onCollapse: () -> Unit
+    onCollapse: () -> Unit,
+    onNoteInputFocusChanged: (Boolean) -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -1046,7 +1049,8 @@ private fun ExpandedTabbedContent(
                     politeModeEnabled = settings.politeModeEnabled,
                     isLocked = isLocked,
                     onSaveReminder = onSaveReminder,
-                    onDeleteReminder = onDeleteReminder
+                    onDeleteReminder = onDeleteReminder,
+                    onInputFocusChanged = onNoteInputFocusChanged
                 )
             }
         }

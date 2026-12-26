@@ -50,6 +50,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -299,10 +301,12 @@ fun EssentialReminderPanel(
     politeModeEnabled: Boolean,
     isLocked: Boolean,
     onSaveReminder: (String, Boolean) -> Unit,
-    onDeleteReminder: (String) -> Unit
+    onDeleteReminder: (String) -> Unit,
+    onInputFocusChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
+    val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     val essentialInstalled = remember(context) {
         EssentialSpaceHelper.findEssentialSpacePackage(context) != null
     }
@@ -323,7 +327,10 @@ fun EssentialReminderPanel(
                 fontWeight = FontWeight.SemiBold
             )
             Surface(
-                onClick = { EssentialSpaceHelper.launchEssentialSpace(context) },
+                onClick = {
+                    onInputFocusChanged(false)
+                    EssentialSpaceHelper.launchEssentialSpace(context)
+                },
                 shape = RoundedCornerShape(8.dp),
                 color = AccentCyan.copy(alpha = 0.16f)
             ) {
@@ -366,6 +373,11 @@ fun EssentialReminderPanel(
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color.White.copy(alpha = 0.10f))
                     .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                    .clickable {
+                        // Immediately tell OverlayService to clear FLAG_NOT_FOCUSABLE before requesting focus
+                        onInputFocusChanged(true)
+                        runCatching { focusRequester.requestFocus() }
+                    }
                     .padding(horizontal = 10.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
@@ -382,7 +394,10 @@ fun EssentialReminderPanel(
                     singleLine = true,
                     textStyle = TextStyle(color = Color.White, fontSize = 11.5.sp),
                     cursorBrush = SolidColor(AccentCyan),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { onInputFocusChanged(it.isFocused) }
                 )
             }
 
@@ -391,6 +406,7 @@ fun EssentialReminderPanel(
                     if (draft.isNotBlank()) {
                         onSaveReminder(draft, false)
                         draft = ""
+                        onInputFocusChanged(false)
                     }
                 },
                 shape = RoundedCornerShape(10.dp),
@@ -407,6 +423,7 @@ fun EssentialReminderPanel(
                     val text = draft.trim()
                     if (text.isNotEmpty()) {
                         onSaveReminder(text, true)
+                        onInputFocusChanged(false)
                         EssentialSpaceHelper.shareTextToEssentialSpace(context, text)
                         draft = ""
                     }

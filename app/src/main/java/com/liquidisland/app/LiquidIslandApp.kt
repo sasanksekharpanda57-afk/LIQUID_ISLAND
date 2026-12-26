@@ -1,7 +1,7 @@
 package com.liquidisland.app
 
 import android.app.Application
-import com.liquidisland.app.data.MediaSessionRepository
+import com.liquidisland.app.data.IslandStateHolder
 import com.liquidisland.app.data.ModuleSettingsRepository
 import com.liquidisland.app.data.PillConfigRepository
 import com.liquidisland.app.data.ReminderRepository
@@ -23,7 +23,12 @@ class LiquidIslandApp : Application() {
         pillConfigRepository = PillConfigRepository(applicationContext)
         moduleSettingsRepository = ModuleSettingsRepository(applicationContext)
         reminderRepository = ReminderRepository(applicationContext)
-        MediaSessionRepository.init(applicationContext)
+        IslandStateHolder.init(
+            context = applicationContext,
+            pillConfigRepository = pillConfigRepository,
+            moduleSettingsRepository = moduleSettingsRepository,
+            reminderRepository = reminderRepository
+        )
         SafeLog.d("App", "LiquidIslandApp initialized")
     }
 }

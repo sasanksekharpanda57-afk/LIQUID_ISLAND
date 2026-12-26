@@ -3,44 +3,30 @@ package com.liquidisland.app.ui.modules
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.liquidisland.app.LiquidIslandApp
 import com.liquidisland.app.data.AppDockSource
 import com.liquidisland.app.data.DoubleTapAction
 import com.liquidisland.app.data.EdgeSwipeMode
+import com.liquidisland.app.data.IslandStateHolder
 import com.liquidisland.app.data.ModuleSettings
 import com.liquidisland.app.data.QuickReminder
+import com.liquidisland.app.data.VisualMode
 import com.liquidisland.app.modules.AppDockManager
 import com.liquidisland.app.modules.DockAppInfo
 import com.liquidisland.app.util.PermissionStatus
 import com.liquidisland.app.util.PermissionUtils
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * ViewModel backing the Phase 2 Modules & Settings screen with individual ON/OFF toggles,
- * gesture configuration, UPI app picker, App Dock pinned app picker, and saved reminders.
+ * Thin ViewModel delegating all settings and reminders to the process-wide [IslandStateHolder]
+ * singleton so toggling any module or Visual Mode immediately updates the real system overlay.
  */
 class ModulesViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val app = application as LiquidIslandApp
-    private val settingsRepo = app.moduleSettingsRepository
-    private val reminderRepo = app.reminderRepository
-
-    val settings: StateFlow<ModuleSettings> = settingsRepo.settingsFlow.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = ModuleSettings()
-    )
-
-    val reminders: StateFlow<List<QuickReminder>> = reminderRepo.remindersFlow.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = emptyList()
-    )
+    val settings: StateFlow<ModuleSettings> = IslandStateHolder.settings
+    val reminders: StateFlow<List<QuickReminder>> = IslandStateHolder.reminders
 
     private val _permissions = MutableStateFlow(PermissionUtils.getStatus(application))
     val permissions: StateFlow<PermissionStatus> = _permissions.asStateFlow()
@@ -60,10 +46,10 @@ class ModulesViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateSettings(transform: (ModuleSettings) -> ModuleSettings) {
-        viewModelScope.launch { settingsRepo.update(transform) }
+        IslandStateHolder.updateSettings(transform)
     }
 
-    fun setVisualMode(mode: com.liquidisland.app.data.VisualMode) = updateSettings { it.copy(visualMode = mode) }
+    fun setVisualMode(mode: VisualMode) = updateSettings { it.copy(visualMode = mode) }
     fun setDoubleTapAction(action: DoubleTapAction) = updateSettings { it.copy(doubleTapAction = action) }
     fun setEdgeSwipeLeft(mode: EdgeSwipeMode) = updateSettings { it.copy(edgeSwipeLeftMode = mode) }
     fun setEdgeSwipeRight(mode: EdgeSwipeMode) = updateSettings { it.copy(edgeSwipeRightMode = mode) }
@@ -81,11 +67,6 @@ class ModulesViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun addReminder(text: String) {
-        viewModelScope.launch { reminderRepo.addReminder(text) }
-    }
-
-    fun deleteReminder(id: String) {
-        viewModelScope.launch { reminderRepo.deleteReminder(id) }
-    }
+    fun addReminder(text: String) = IslandStateHolder.addReminder(text)
+    fun deleteReminder(id: String) = IslandStateHolder.deleteReminder(id)
 }

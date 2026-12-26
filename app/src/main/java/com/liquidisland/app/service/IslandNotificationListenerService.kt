@@ -6,6 +6,7 @@ import android.media.session.MediaSession
 import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.liquidisland.app.data.IslandStateHolder
 import com.liquidisland.app.data.MediaSessionRepository
 import com.liquidisland.app.modules.DownloadProgressManager
 import com.liquidisland.app.modules.OtpCatcherManager
@@ -22,6 +23,7 @@ class IslandNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         try {
+            IslandStateHolder.ensureInitialized(applicationContext)
             val componentName = ComponentName(this, IslandNotificationListenerService::class.java)
             MediaSessionRepository.onListenerConnected(applicationContext, componentName)
             scanActiveNotifications()
@@ -45,6 +47,7 @@ class IslandNotificationListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null || sbn.packageName == packageName) return
         try {
+            IslandStateHolder.ensureInitialized(applicationContext)
             val notification = sbn.notification ?: return
             val pkg = sbn.packageName.orEmpty()
 

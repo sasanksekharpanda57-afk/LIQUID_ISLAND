@@ -68,12 +68,8 @@ fun CutoutCalibratorScreen(
 ) {
     val config by viewModel.pillConfig.collectAsState()
     val isServiceRunning by viewModel.isServiceRunning.collectAsState()
-    val mediaState by MediaSessionRepository.mediaState.collectAsState()
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val moduleSettings by remember(context) {
-        (context.applicationContext as com.liquidisland.app.LiquidIslandApp)
-            .moduleSettingsRepository.settingsFlow
-    }.collectAsState(initial = com.liquidisland.app.data.ModuleSettings())
+    val mediaState by com.liquidisland.app.data.IslandStateHolder.mediaState.collectAsState()
+    val moduleSettings by viewModel.moduleSettings.collectAsState()
 
     var previewMode by remember { mutableStateOf(IslandMode.COMPACT) }
 

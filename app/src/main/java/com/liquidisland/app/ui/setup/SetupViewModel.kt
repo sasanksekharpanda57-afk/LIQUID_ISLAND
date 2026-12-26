@@ -3,6 +3,7 @@ package com.liquidisland.app.ui.setup
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
+import com.liquidisland.app.data.IslandStateHolder
 import com.liquidisland.app.data.MediaPillState
 import com.liquidisland.app.data.MediaSessionRepository
 import com.liquidisland.app.service.OverlayForegroundService
@@ -13,7 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * ViewModel for the Phase 1 Setup Wizard & Permissions screen.
+ * ViewModel for Setup Wizard delegating live media state directly to [IslandStateHolder].
  */
 class SetupViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -22,8 +23,8 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
 
     val isServiceRunning: StateFlow<Boolean> = OverlayForegroundService.isRunning
     val serviceError: StateFlow<String?> = OverlayForegroundService.lastError
-    val mediaState: StateFlow<MediaPillState> = MediaSessionRepository.mediaState
-    val listenerConnected: StateFlow<Boolean> = MediaSessionRepository.listenerConnected
+    val mediaState: StateFlow<MediaPillState> = IslandStateHolder.mediaState
+    val listenerConnected: StateFlow<Boolean> = IslandStateHolder.listenerConnected
 
     fun refreshPermissions() {
         _permissionStatus.value = PermissionUtils.getStatus(getApplication())

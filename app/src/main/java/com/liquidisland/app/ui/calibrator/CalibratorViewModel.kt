@@ -2,55 +2,27 @@ package com.liquidisland.app.ui.calibrator
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
-import com.liquidisland.app.LiquidIslandApp
+import com.liquidisland.app.data.IslandStateHolder
+import com.liquidisland.app.data.ModuleSettings
 import com.liquidisland.app.data.PillConfig
 import com.liquidisland.app.service.OverlayForegroundService
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 
 /**
- * ViewModel for the Cutout Calibrator screen backed by Preferences DataStore.
+ * Thin ViewModel delegating directly to the process-wide [IslandStateHolder] singleton
+ * so slider changes instantaneously update the real WindowManager system overlay.
  */
 class CalibratorViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = (application as LiquidIslandApp).pillConfigRepository
-
-    val pillConfig: StateFlow<PillConfig> = repository.configFlow.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = PillConfig()
-    )
-
+    val pillConfig: StateFlow<PillConfig> = IslandStateHolder.config
+    val moduleSettings: StateFlow<ModuleSettings> = IslandStateHolder.settings
     val isServiceRunning: StateFlow<Boolean> = OverlayForegroundService.isRunning
 
-    fun setXOffset(value: Float) {
-        viewModelScope.launch { repository.setXOffset(value) }
-    }
-
-    fun setYOffset(value: Float) {
-        viewModelScope.launch { repository.setYOffset(value) }
-    }
-
-    fun setWidth(value: Float) {
-        viewModelScope.launch { repository.setWidth(value) }
-    }
-
-    fun setHeight(value: Float) {
-        viewModelScope.launch { repository.setHeight(value) }
-    }
-
-    fun setCornerRadius(value: Float) {
-        viewModelScope.launch { repository.setCornerRadius(value) }
-    }
-
-    fun setOverlayEnabled(enabled: Boolean) {
-        viewModelScope.launch { repository.setOverlayEnabled(enabled) }
-    }
-
-    fun resetToDefaults() {
-        viewModelScope.launch { repository.resetToDefaults() }
-    }
+    fun setXOffset(value: Float) = IslandStateHolder.updateConfig { it.copy(xOffsetDp = value) }
+    fun setYOffset(value: Float) = IslandStateHolder.updateConfig { it.copy(yOffsetDp = value) }
+    fun setWidth(value: Float) = IslandStateHolder.updateConfig { it.copy(widthDp = value) }
+    fun setHeight(value: Float) = IslandStateHolder.updateConfig { it.copy(heightDp = value) }
+    fun setCornerRadius(value: Float) = IslandStateHolder.updateConfig { it.copy(cornerRadiusDp = value) }
+    fun setOverlayEnabled(enabled: Boolean) = IslandStateHolder.updateConfig { it.copy(overlayEnabled = enabled) }
+    fun resetToDefaults() = IslandStateHolder.resetConfigToDefaults()
 }
