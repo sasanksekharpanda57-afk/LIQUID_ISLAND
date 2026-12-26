@@ -1,6 +1,7 @@
 package com.liquidisland.app.ui.overlay
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -13,12 +14,17 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,40 +40,70 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BluetoothConnected
+import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liquidisland.app.data.EdgeSwipeMode
 import com.liquidisland.app.data.MediaPillState
+import com.liquidisland.app.data.ModuleSettings
 import com.liquidisland.app.data.PillConfig
+import com.liquidisland.app.data.QuickReminder
+import com.liquidisland.app.modules.DockAppInfo
+import com.liquidisland.app.modules.DownloadProgressState
+import com.liquidisland.app.modules.FlashlightState
+import com.liquidisland.app.modules.OtpPillState
+import com.liquidisland.app.modules.ScrubHudState
+import com.liquidisland.app.modules.ShelfScreenshot
+import com.liquidisland.app.modules.SystemBannerKind
+import com.liquidisland.app.modules.SystemBannerState
+import com.liquidisland.app.modules.TimerState
+import com.liquidisland.app.ui.theme.AccentAmber
+import com.liquidisland.app.ui.theme.AccentCyan
+import com.liquidisland.app.ui.theme.AccentEmerald
 
 /**
  * Interactive expansion mode for the Dynamic Island pill.
@@ -79,9 +115,40 @@ enum class IslandMode {
 }
 
 /**
- * Cutout-aware Dynamic Island composable with Jetpack Compose spring physics,
- * tap-to-expand, long-press-to-extend, album art Palette glow, and persistent
- * cached media controls (Brave Browser fix).
+ * Modular expanded island tabs switched via tap pills or horizontal swipe.
+ */
+enum class IslandTab(val label: String) {
+    LIVE("Live"),
+    SHELF("Shelf"),
+    APPS("Apps"),
+    QUICK("Quick"),
+    NOTE("Note")
+}
+
+/**
+ * Live activity kinds participating in Split-Pill Multitasking.
+ */
+enum class LiveActivityType {
+    MEDIA,
+    TIMER,
+    DOWNLOAD,
+    OTP,
+    SYSTEM
+}
+
+fun buildEnabledTabs(settings: ModuleSettings): List<IslandTab> = buildList {
+    add(IslandTab.LIVE)
+    if (settings.screenshotShelfEnabled || settings.clipboardCatcherEnabled) add(IslandTab.SHELF)
+    if (settings.appDockEnabled) add(IslandTab.APPS)
+    if (settings.upiLauncherEnabled || settings.flashlightCardEnabled || settings.timerEnabled) add(IslandTab.QUICK)
+    if (settings.essentialBridgeEnabled) add(IslandTab.NOTE)
+}
+
+/**
+ * Upgraded Phase 2 Dynamic Island composable preserving all Phase 1 behavior
+ * (cutout alignment, spring physics, tap/long-press, Palette glow, Brave persistence)
+ * while adding Split-Pill Multitasking, modular swipe tabs, progress rings, OTP,
+ * Shelf/Clipboard drag-and-drop, Essential Bridge, App Dock, and Quick Actions.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -97,27 +164,98 @@ fun DynamicIslandOverlay(
     onOpenApp: () -> Unit,
     onUnpin: () -> Unit,
     onCollapse: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    settings: ModuleSettings = ModuleSettings(),
+    activeTab: IslandTab = IslandTab.LIVE,
+    onSelectTab: (IslandTab) -> Unit = {},
+    onDoubleTap: (() -> Unit)? = null,
+    screenshots: List<ShelfScreenshot> = emptyList(),
+    clipboardSnippets: List<String> = emptyList(),
+    reminders: List<QuickReminder> = emptyList(),
+    onSaveReminder: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteReminder: (String) -> Unit = {},
+    dockApps: List<DockAppInfo> = emptyList(),
+    onLaunchApp: (String) -> Unit = {},
+    flashlightState: FlashlightState = FlashlightState(),
+    onToggleTorch: () -> Unit = {},
+    onTorchLevel: (Int) -> Unit = {},
+    onLaunchUpi: () -> Unit = {},
+    timerState: TimerState = TimerState(),
+    onStartTimer: (Int, String) -> Unit = { _, _ -> },
+    onToggleTimer: () -> Unit = {},
+    onResetTimer: () -> Unit = {},
+    downloadProgress: DownloadProgressState = DownloadProgressState(),
+    otpState: OtpPillState = OtpPillState(),
+    onCopyOtp: () -> Unit = {},
+    onDismissOtp: () -> Unit = {},
+    systemBanner: SystemBannerState = SystemBannerState(),
+    onDismissBanner: () -> Unit = {},
+    scrubHud: ScrubHudState = ScrubHudState(),
+    onEdgeSwipeScrub: (EdgeSwipeMode, Float) -> Unit = { _, _ -> },
+    isLocked: Boolean = false,
+    swappedBubble: Boolean = false,
+    onSwapBubble: () -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
-    val glowColor = remember(mediaState.dominantColorArgb) {
-        Color(mediaState.dominantColorArgb)
+    val enabledTabs = remember(settings) { buildEnabledTabs(settings) }
+    val resolvedTab = if (activeTab in enabledTabs) activeTab else IslandTab.LIVE
+
+    // Determine currently active live activities for Split-Pill Multitasking
+    val activeActivities = remember(mediaState, timerState, downloadProgress, otpState, systemBanner, settings) {
+        buildList {
+            if (settings.otpCatcherEnabled && otpState.isActive) add(LiveActivityType.OTP)
+            if (systemBanner.isActive) add(LiveActivityType.SYSTEM)
+            if (mediaState.hasMedia) add(LiveActivityType.MEDIA)
+            if (settings.timerEnabled && timerState.isActive) add(LiveActivityType.TIMER)
+            if (settings.downloadProgressEnabled && downloadProgress.isActive) add(LiveActivityType.DOWNLOAD)
+        }
     }
 
-    val targetWidth = when (mode) {
-        IslandMode.COMPACT -> config.widthDp.dp
-        IslandMode.EXPANDED -> 320.dp
-        IslandMode.EXTENDED -> 332.dp
+    val primaryActivity = if (swappedBubble && activeActivities.size >= 2) activeActivities[1] else activeActivities.firstOrNull()
+    val secondaryActivity = if (settings.splitPillEnabled && mode == IslandMode.COMPACT && activeActivities.size >= 2 && !scrubHud.visible) {
+        if (swappedBubble) activeActivities[0] else activeActivities[1]
+    } else {
+        null
     }
-    val targetHeight = when (mode) {
-        IslandMode.COMPACT -> config.heightDp.dp
-        IslandMode.EXPANDED -> 132.dp
-        IslandMode.EXTENDED -> 182.dp
+
+    val glowColor = remember(mediaState.dominantColorArgb, primaryActivity, systemBanner.kind, otpState.isActive) {
+        when (primaryActivity) {
+            LiveActivityType.OTP -> AccentEmerald
+            LiveActivityType.DOWNLOAD -> AccentCyan
+            LiveActivityType.TIMER -> if (timerState.isFinished) AccentEmerald else AccentAmber
+            LiveActivityType.SYSTEM -> when (systemBanner.kind) {
+                SystemBannerKind.BLUETOOTH -> AccentCyan
+                SystemBannerKind.HOTSPOT -> AccentAmber
+                SystemBannerKind.CHARGING -> AccentEmerald
+                SystemBannerKind.NONE -> Color(mediaState.dominantColorArgb)
+            }
+            else -> Color(mediaState.dominantColorArgb)
+        }
     }
-    val targetCorner = when (mode) {
-        IslandMode.COMPACT -> config.cornerRadiusDp.dp
-        IslandMode.EXPANDED -> 30.dp
-        IslandMode.EXTENDED -> 34.dp
+
+    val showCompactBanner = mode == IslandMode.COMPACT && (scrubHud.visible || otpState.isActive || systemBanner.isActive)
+    val targetWidth = when {
+        mode == IslandMode.EXTENDED -> 336.dp
+        mode == IslandMode.EXPANDED -> 328.dp
+        scrubHud.visible -> 220.dp
+        otpState.isActive && settings.otpCatcherEnabled -> 268.dp
+        systemBanner.isActive -> 236.dp
+        primaryActivity == LiveActivityType.TIMER -> (config.widthDp + 34f).coerceAtLeast(134f).dp
+        else -> config.widthDp.dp
+    }
+    val targetHeight = when {
+        mode == IslandMode.EXTENDED -> 208.dp
+        mode == IslandMode.EXPANDED -> if (resolvedTab == IslandTab.LIVE && !downloadProgress.isActive) 168.dp else 192.dp
+        scrubHud.visible -> 40.dp
+        otpState.isActive && settings.otpCatcherEnabled -> 58.dp
+        systemBanner.isActive -> 48.dp
+        else -> config.heightDp.dp
+    }
+    val targetCorner = when {
+        mode == IslandMode.EXTENDED -> 34.dp
+        mode == IslandMode.EXPANDED -> 30.dp
+        showCompactBanner -> 24.dp
+        else -> config.cornerRadiusDp.dp
     }
 
     val springSpecDp = spring<androidx.compose.ui.unit.Dp>(
@@ -128,12 +266,14 @@ fun DynamicIslandOverlay(
     val animatedHeight by animateDpAsState(targetValue = targetHeight, animationSpec = springSpecDp, label = "islandH")
     val animatedCorner by animateDpAsState(targetValue = targetCorner, animationSpec = springSpecDp, label = "islandR")
 
+    val hasAnyActivity = activeActivities.isNotEmpty() || scrubHud.visible
     val glowAlpha by animateFloatAsState(
         targetValue = when {
-            !mediaState.hasMedia -> 0f
-            mode == IslandMode.COMPACT && mediaState.isPlaying -> 0.48f
-            mode == IslandMode.COMPACT && mediaState.isPinnedFromCache -> 0.25f
+            !hasAnyActivity -> 0f
             mode != IslandMode.COMPACT -> 0.55f
+            showCompactBanner -> 0.62f
+            mediaState.isPlaying || downloadProgress.isActive || timerState.isRunning -> 0.50f
+            mediaState.isPinnedFromCache -> 0.28f
             else -> 0.16f
         },
         animationSpec = spring(stiffness = Spring.StiffnessLow),
@@ -142,93 +282,429 @@ fun DynamicIslandOverlay(
 
     val shape = RoundedCornerShape(animatedCorner)
     val interactionSource = remember { MutableInteractionSource() }
+    var swipeAccumulated by remember { mutableFloatStateOf(0f) }
 
-    Box(
-        modifier = modifier
-            .shadow(
-                elevation = if (mode == IslandMode.COMPACT) 4.dp else 18.dp,
-                shape = shape,
-                ambientColor = glowColor.copy(alpha = glowAlpha),
-                spotColor = glowColor.copy(alpha = glowAlpha)
-            )
-            .size(width = animatedWidth, height = animatedHeight)
-            .clip(shape)
-            .background(Color.Black)
-            .border(
-                width = if (mode == IslandMode.COMPACT && !mediaState.hasMedia) 0.5.dp else 1.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        glowColor.copy(alpha = if (mediaState.hasMedia) glowAlpha * 0.9f else 0.12f),
-                        Color.White.copy(alpha = if (mode == IslandMode.COMPACT) 0.08f else 0.14f),
-                        glowColor.copy(alpha = if (mediaState.hasMedia) glowAlpha * 0.45f else 0.08f)
-                    )
-                ),
-                shape = shape
-            )
-            .combinedClickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onTap,
-                onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onLongPress()
-                }
-            )
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
     ) {
-        // Subtle radial ambient glow behind the pure black pill surface
-        if (mediaState.hasMedia && glowAlpha > 0.01f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                glowColor.copy(alpha = if (mode == IslandMode.COMPACT) glowAlpha * 0.30f else glowAlpha * 0.24f),
-                                Color.Transparent
+        // Main Island Pill
+        Box(
+            modifier = Modifier
+                .shadow(
+                    elevation = if (mode == IslandMode.COMPACT && !showCompactBanner) 4.dp else 18.dp,
+                    shape = shape,
+                    ambientColor = glowColor.copy(alpha = glowAlpha),
+                    spotColor = glowColor.copy(alpha = glowAlpha)
+                )
+                .size(width = animatedWidth, height = animatedHeight)
+                .clip(shape)
+                .background(Color.Black)
+                .border(
+                    width = if (mode == IslandMode.COMPACT && !hasAnyActivity) 0.5.dp else 1.dp,
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            glowColor.copy(alpha = if (hasAnyActivity) glowAlpha * 0.9f else 0.12f),
+                            Color.White.copy(alpha = if (mode == IslandMode.COMPACT) 0.08f else 0.14f),
+                            glowColor.copy(alpha = if (hasAnyActivity) glowAlpha * 0.45f else 0.08f)
+                        )
+                    ),
+                    shape = shape
+                )
+                .pointerInput(mode, settings, enabledTabs, resolvedTab) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { swipeAccumulated = 0f },
+                        onHorizontalDrag = { _, dragAmount ->
+                            if (mode == IslandMode.COMPACT && settings.edgeSwipeScrubEnabled) {
+                                // Smooth continuous edge-swipe scrubbing along the collapsed pill
+                                val scrubMode = if (dragAmount >= 0f) {
+                                    settings.edgeSwipeRightMode
+                                } else {
+                                    settings.edgeSwipeLeftMode
+                                }
+                                if (scrubMode != EdgeSwipeMode.NONE) {
+                                    onEdgeSwipeScrub(scrubMode, dragAmount / 240f)
+                                }
+                            } else {
+                                swipeAccumulated += dragAmount
+                            }
+                        },
+                        onDragEnd = {
+                            if (mode != IslandMode.COMPACT && enabledTabs.size > 1) {
+                                val currentIndex = enabledTabs.indexOf(resolvedTab).coerceAtLeast(0)
+                                if (swipeAccumulated < -70f && currentIndex < enabledTabs.lastIndex) {
+                                    onSelectTab(enabledTabs[currentIndex + 1])
+                                } else if (swipeAccumulated > 70f && currentIndex > 0) {
+                                    onSelectTab(enabledTabs[currentIndex - 1])
+                                }
+                            }
+                            swipeAccumulated = 0f
+                        }
+                    )
+                }
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onTap,
+                    onDoubleClick = onDoubleTap,
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongPress()
+                    }
+                )
+        ) {
+            // Subtle radial ambient glow
+            if (hasAnyActivity && glowAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    glowColor.copy(alpha = if (mode == IslandMode.COMPACT) glowAlpha * 0.28f else glowAlpha * 0.22f),
+                                    Color.Transparent
+                                )
                             )
                         )
+                )
+            }
+
+            // Glowing live progress ring overlay on collapsed pill (Downloads / Timer)
+            if (mode == IslandMode.COMPACT && !scrubHud.visible && !otpState.isActive && !systemBanner.isActive) {
+                val ringFraction = when {
+                    primaryActivity == LiveActivityType.DOWNLOAD && settings.downloadProgressEnabled && downloadProgress.isActive ->
+                        if (downloadProgress.indeterminate) 0.35f else downloadProgress.fraction
+                    primaryActivity == LiveActivityType.TIMER && settings.timerEnabled && timerState.isActive ->
+                        timerState.fraction
+                    else -> null
+                }
+                if (ringFraction != null) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawRoundRect(
+                            color = glowColor.copy(alpha = 0.22f + ringFraction * 0.65f),
+                            cornerRadius = CornerRadius(animatedCorner.toPx(), animatedCorner.toPx()),
+                            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                }
+            }
+
+            AnimatedContent(
+                targetState = when {
+                    mode != IslandMode.COMPACT -> "EXPANDED_${resolvedTab.name}_$mode"
+                    scrubHud.visible -> "SCRUB"
+                    otpState.isActive && settings.otpCatcherEnabled -> "OTP"
+                    systemBanner.isActive -> "SYSTEM"
+                    else -> "COMPACT_${primaryActivity?.name ?: "IDLE"}"
+                },
+                transitionSpec = {
+                    fadeIn(animationSpec = tween(160)) togetherWith fadeOut(animationSpec = tween(110))
+                },
+                label = "islandContent"
+            ) { stateKey ->
+                when {
+                    stateKey == "SCRUB" -> ScrubHudBanner(scrubHud = scrubHud)
+
+                    stateKey == "OTP" -> Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        OtpBannerContent(
+                            code = otpState.code,
+                            sourceLabel = otpState.sourceLabel,
+                            politeModeEnabled = settings.politeModeEnabled,
+                            isLocked = isLocked,
+                            onCopyAndDismiss = onCopyOtp,
+                            onDismiss = onDismissOtp
+                        )
+                    }
+
+                    stateKey == "SYSTEM" -> SystemEventBanner(
+                        banner = systemBanner,
+                        onDismiss = onDismissBanner
                     )
-            )
+
+                    mode == IslandMode.COMPACT -> CompactActivityContent(
+                        primary = primaryActivity,
+                        mediaState = mediaState,
+                        timerState = timerState,
+                        downloadProgress = downloadProgress,
+                        glowColor = glowColor
+                    )
+
+                    else -> ExpandedTabbedContent(
+                        enabledTabs = enabledTabs,
+                        activeTab = resolvedTab,
+                        onSelectTab = onSelectTab,
+                        extended = mode == IslandMode.EXTENDED,
+                        mediaState = mediaState,
+                        glowColor = glowColor,
+                        settings = settings,
+                        screenshots = screenshots,
+                        clipboardSnippets = clipboardSnippets,
+                        reminders = reminders,
+                        onSaveReminder = onSaveReminder,
+                        onDeleteReminder = onDeleteReminder,
+                        dockApps = dockApps,
+                        onLaunchApp = onLaunchApp,
+                        flashlightState = flashlightState,
+                        onToggleTorch = onToggleTorch,
+                        onTorchLevel = onTorchLevel,
+                        onLaunchUpi = onLaunchUpi,
+                        timerState = timerState,
+                        onStartTimer = onStartTimer,
+                        onToggleTimer = onToggleTimer,
+                        onResetTimer = onResetTimer,
+                        downloadProgress = downloadProgress,
+                        isLocked = isLocked,
+                        onPlayPause = onPlayPause,
+                        onNext = onNext,
+                        onPrevious = onPrevious,
+                        onOpenApp = onOpenApp,
+                        onUnpin = onUnpin,
+                        onCollapse = onCollapse
+                    )
+                }
+            }
         }
 
-        AnimatedContent(
-            targetState = mode,
-            transitionSpec = {
-                fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(120))
-            },
-            label = "islandContent"
-        ) { activeMode ->
-            when (activeMode) {
-                IslandMode.COMPACT -> CompactPillContent(
+        // Split-Pill Multitasking: floating side bubble (tap to swap with main pill)
+        AnimatedVisibility(
+            visible = secondaryActivity != null,
+            enter = fadeIn(tween(180)) + scaleIn(spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium)),
+            exit = fadeOut(tween(120)) + scaleOut(tween(120))
+        ) {
+            Row {
+                Spacer(modifier = Modifier.width(8.dp))
+                SplitPillSideBubble(
+                    activity = secondaryActivity ?: LiveActivityType.MEDIA,
                     mediaState = mediaState,
-                    glowColor = glowColor
-                )
-
-                IslandMode.EXPANDED -> ExpandedMediaContent(
-                    mediaState = mediaState,
-                    glowColor = glowColor,
-                    extended = false,
-                    onPlayPause = onPlayPause,
-                    onNext = onNext,
-                    onPrevious = onPrevious,
-                    onOpenApp = onOpenApp,
-                    onUnpin = onUnpin,
-                    onCollapse = onCollapse
-                )
-
-                IslandMode.EXTENDED -> ExpandedMediaContent(
-                    mediaState = mediaState,
-                    glowColor = glowColor,
-                    extended = true,
-                    onPlayPause = onPlayPause,
-                    onNext = onNext,
-                    onPrevious = onPrevious,
-                    onOpenApp = onOpenApp,
-                    onUnpin = onUnpin,
-                    onCollapse = onCollapse
+                    timerState = timerState,
+                    downloadProgress = downloadProgress,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSwapBubble()
+                    }
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SplitPillSideBubble(
+    activity: LiveActivityType,
+    mediaState: MediaPillState,
+    timerState: TimerState,
+    downloadProgress: DownloadProgressState,
+    onClick: () -> Unit
+) {
+    val accent = when (activity) {
+        LiveActivityType.MEDIA -> Color(mediaState.dominantColorArgb)
+        LiveActivityType.TIMER -> AccentAmber
+        LiveActivityType.DOWNLOAD -> AccentCyan
+        LiveActivityType.OTP -> AccentEmerald
+        LiveActivityType.SYSTEM -> AccentEmerald
+    }
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(Color.Black)
+            .border(1.2.dp, accent.copy(alpha = 0.72f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        when (activity) {
+            LiveActivityType.MEDIA -> AlbumArtThumbnail(
+                mediaState = mediaState,
+                sizeDp = 22,
+                cornerDp = 11,
+                glowColor = accent
+            )
+            LiveActivityType.TIMER -> {
+                if (timerState.isActive) {
+                    CircularProgressIndicator(
+                        progress = { timerState.fraction },
+                        strokeWidth = 2.dp,
+                        color = AccentAmber,
+                        trackColor = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                Icon(Icons.Rounded.Timer, contentDescription = "Swap timer", tint = AccentAmber, modifier = Modifier.size(14.dp))
+            }
+            LiveActivityType.DOWNLOAD -> {
+                CircularProgressIndicator(
+                    progress = { if (downloadProgress.indeterminate) 0.35f else downloadProgress.fraction },
+                    strokeWidth = 2.dp,
+                    color = AccentCyan,
+                    trackColor = Color.White.copy(alpha = 0.14f),
+                    modifier = Modifier.size(26.dp)
+                )
+                Icon(Icons.Rounded.Downloading, contentDescription = "Swap download", tint = AccentCyan, modifier = Modifier.size(13.dp))
+            }
+            LiveActivityType.OTP -> Icon(Icons.Rounded.Password, contentDescription = "Swap OTP", tint = AccentEmerald, modifier = Modifier.size(14.dp))
+            LiveActivityType.SYSTEM -> Icon(Icons.Rounded.BatteryChargingFull, contentDescription = "Swap status", tint = AccentEmerald, modifier = Modifier.size(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun ScrubHudBanner(scrubHud: ScrubHudState) {
+    val isVolume = scrubHud.mode == EdgeSwipeMode.VOLUME
+    val accent = if (isVolume) AccentCyan else AccentAmber
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = if (isVolume) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.Brightness6,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(16.dp)
+        )
+        LinearProgressIndicator(
+            progress = { (scrubHud.percent / 100f).coerceIn(0f, 1f) },
+            color = accent,
+            trackColor = Color.White.copy(alpha = 0.18f),
+            modifier = Modifier
+                .weight(1f)
+                .height(4.dp)
+                .clip(CircleShape)
+        )
+        Text(
+            text = if (scrubHud.permissionNeeded) "Allow" else "${scrubHud.percent}%",
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun SystemEventBanner(
+    banner: SystemBannerState,
+    onDismiss: () -> Unit
+) {
+    val accent = when (banner.kind) {
+        SystemBannerKind.BLUETOOTH -> AccentCyan
+        SystemBannerKind.HOTSPOT -> AccentAmber
+        SystemBannerKind.CHARGING -> AccentEmerald
+        SystemBannerKind.NONE -> AccentCyan
+    }
+    val icon = when (banner.kind) {
+        SystemBannerKind.BLUETOOTH -> Icons.Rounded.BluetoothConnected
+        SystemBannerKind.HOTSPOT -> Icons.Rounded.WifiTethering
+        SystemBannerKind.CHARGING -> Icons.Rounded.BatteryChargingFull
+        SystemBannerKind.NONE -> Icons.Rounded.BluetoothConnected
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(onClick = onDismiss)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.18f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = banner.title,
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (banner.subtitle.isNotBlank()) {
+                Text(
+                    text = banner.subtitle,
+                    color = accent.copy(alpha = 0.9f),
+                    fontSize = 10.sp,
+                    maxLines = 1
+                )
+            }
+        }
+        val pct = banner.batteryPercent
+        if (pct != null) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(28.dp)) {
+                CircularProgressIndicator(
+                    progress = { (pct / 100f).coerceIn(0f, 1f) },
+                    color = accent,
+                    trackColor = Color.White.copy(alpha = 0.16f),
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Text(
+                    text = "$pct",
+                    color = Color.White,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactActivityContent(
+    primary: LiveActivityType?,
+    mediaState: MediaPillState,
+    timerState: TimerState,
+    downloadProgress: DownloadProgressState,
+    glowColor: Color
+) {
+    when (primary) {
+        LiveActivityType.TIMER -> Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Icon(Icons.Rounded.Timer, contentDescription = "Timer", tint = AccentAmber, modifier = Modifier.size(14.dp))
+            Text(
+                text = if (timerState.isFinished) "Done!" else timerState.formattedTime,
+                color = if (timerState.isFinished) AccentEmerald else Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        LiveActivityType.DOWNLOAD -> Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Icon(Icons.Rounded.Downloading, contentDescription = "Downloading", tint = AccentCyan, modifier = Modifier.size(14.dp))
+            Text(
+                text = if (downloadProgress.indeterminate) "…" else "${downloadProgress.percent}%",
+                color = AccentCyan,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        LiveActivityType.MEDIA -> CompactPillContent(mediaState = mediaState, glowColor = glowColor)
+
+        else -> Box(modifier = Modifier.fillMaxSize())
     }
 }
 
@@ -279,10 +755,31 @@ private fun CompactPillContent(
 }
 
 @Composable
-private fun ExpandedMediaContent(
+private fun ExpandedTabbedContent(
+    enabledTabs: List<IslandTab>,
+    activeTab: IslandTab,
+    onSelectTab: (IslandTab) -> Unit,
+    extended: Boolean,
     mediaState: MediaPillState,
     glowColor: Color,
-    extended: Boolean,
+    settings: ModuleSettings,
+    screenshots: List<ShelfScreenshot>,
+    clipboardSnippets: List<String>,
+    reminders: List<QuickReminder>,
+    onSaveReminder: (String, Boolean) -> Unit,
+    onDeleteReminder: (String) -> Unit,
+    dockApps: List<DockAppInfo>,
+    onLaunchApp: (String) -> Unit,
+    flashlightState: FlashlightState,
+    onToggleTorch: () -> Unit,
+    onTorchLevel: (Int) -> Unit,
+    onLaunchUpi: () -> Unit,
+    timerState: TimerState,
+    onStartTimer: (Int, String) -> Unit,
+    onToggleTimer: () -> Unit,
+    onResetTimer: () -> Unit,
+    downloadProgress: DownloadProgressState,
+    isLocked: Boolean,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -293,7 +790,120 @@ private fun ExpandedMediaContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Tab switcher strip (only shown when more than 1 module tab is enabled)
+        if (enabledTabs.size > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    enabledTabs.forEach { tab ->
+                        val selected = tab == activeTab
+                        Surface(
+                            onClick = { onSelectTab(tab) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (selected) glowColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f)
+                        ) {
+                            Text(
+                                text = tab.label,
+                                color = if (selected) Color.White else Color.White.copy(alpha = 0.58f),
+                                fontSize = 9.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = "Collapse",
+                    tint = Color.White.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clickable(onClick = onCollapse)
+                )
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f)) {
+            when (activeTab) {
+                IslandTab.LIVE -> Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    ExpandedMediaContent(
+                        mediaState = mediaState,
+                        glowColor = glowColor,
+                        extended = extended,
+                        onPlayPause = onPlayPause,
+                        onNext = onNext,
+                        onPrevious = onPrevious,
+                        onOpenApp = onOpenApp,
+                        onUnpin = onUnpin,
+                        onCollapse = onCollapse,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (settings.downloadProgressEnabled && downloadProgress.isActive) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        DownloadProgressStrip(progress = downloadProgress)
+                    }
+                }
+
+                IslandTab.SHELF -> ShelfAndClipboardPanel(
+                    settings = settings,
+                    screenshots = screenshots,
+                    snippets = clipboardSnippets,
+                    isLocked = isLocked
+                )
+
+                IslandTab.APPS -> AppDockPanel(
+                    apps = dockApps,
+                    onLaunchApp = onLaunchApp
+                )
+
+                IslandTab.QUICK -> QuickActionsPanel(
+                    settings = settings,
+                    flashlight = flashlightState,
+                    timerState = timerState,
+                    onToggleTorch = onToggleTorch,
+                    onTorchLevel = onTorchLevel,
+                    onLaunchUpi = onLaunchUpi,
+                    onStartTimer = onStartTimer,
+                    onToggleTimer = onToggleTimer,
+                    onResetTimer = onResetTimer
+                )
+
+                IslandTab.NOTE -> EssentialReminderPanel(
+                    reminders = reminders,
+                    politeModeEnabled = settings.politeModeEnabled,
+                    isLocked = isLocked,
+                    onSaveReminder = onSaveReminder,
+                    onDeleteReminder = onDeleteReminder
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandedMediaContent(
+    mediaState: MediaPillState,
+    glowColor: Color,
+    extended: Boolean,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onOpenApp: () -> Unit,
+    onUnpin: () -> Unit,
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         if (!mediaState.hasMedia) {
@@ -324,20 +934,17 @@ private fun ExpandedMediaContent(
                         Text(
                             text = "Liquid Island Ready",
                             color = Color.White,
-                            fontSize = 14.sp,
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Play media to pin controls here",
+                            text = "Swipe tabs or play media to begin",
                             color = Color.White.copy(alpha = 0.55f),
-                            fontSize = 11.sp
+                            fontSize = 10.5.sp
                         )
                     }
                 }
-                IconButton(
-                    onClick = onCollapse,
-                    modifier = Modifier.size(32.dp)
-                ) {
+                IconButton(onClick = onCollapse, modifier = Modifier.size(28.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowUp,
                         contentDescription = "Collapse",
@@ -355,34 +962,32 @@ private fun ExpandedMediaContent(
         ) {
             AlbumArtThumbnail(
                 mediaState = mediaState,
-                sizeDp = 46,
-                cornerDp = 12,
+                sizeDp = 42,
+                cornerDp = 11,
                 glowColor = glowColor
             )
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = mediaState.displayTitle,
                     color = Color.White,
-                    fontSize = 14.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = mediaState.displayArtist,
                     color = Color.White.copy(alpha = 0.65f),
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (mediaState.isPinnedFromCache || !mediaState.statusHint.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = mediaState.statusHint ?: "Pinned • Cached session",
                         color = glowColor.copy(alpha = 0.9f),
-                        fontSize = 10.sp,
+                        fontSize = 9.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -391,18 +996,6 @@ private fun ExpandedMediaContent(
             }
             if (mediaState.isPlaying) {
                 MiniEqualizerBars(color = glowColor, barHeightMax = 16)
-            } else {
-                IconButton(
-                    onClick = onCollapse,
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowUp,
-                        contentDescription = "Collapse",
-                        tint = Color.White.copy(alpha = 0.55f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
             }
         }
 
@@ -412,12 +1005,12 @@ private fun ExpandedMediaContent(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onPrevious, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onPrevious, modifier = Modifier.size(38.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.SkipPrevious,
                     contentDescription = "Previous",
                     tint = Color.White,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(24.dp)
                 )
             }
 
@@ -425,7 +1018,7 @@ private fun ExpandedMediaContent(
                 onClick = onPlayPause,
                 shape = CircleShape,
                 color = if (mediaState.isPlaying) glowColor.copy(alpha = 0.24f) else Color.White,
-                modifier = Modifier.size(42.dp)
+                modifier = Modifier.size(40.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     if (mediaState.isResuming) {
@@ -439,18 +1032,18 @@ private fun ExpandedMediaContent(
                             imageVector = if (mediaState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (mediaState.isPlaying) "Pause" else "Play",
                             tint = if (mediaState.isPlaying) Color.White else Color.Black,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
             }
 
-            IconButton(onClick = onNext, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onNext, modifier = Modifier.size(38.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
                     contentDescription = "Next",
                     tint = Color.White,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(24.dp)
                 )
             }
         }
@@ -464,11 +1057,11 @@ private fun ExpandedMediaContent(
             ) {
                 Surface(
                     onClick = onOpenApp,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(11.dp),
                     color = Color.White.copy(alpha = 0.10f),
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
+                        .height(32.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp),
@@ -479,13 +1072,13 @@ private fun ExpandedMediaContent(
                             imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Open ${mediaState.appLabel.ifBlank { "App" }}",
                             color = Color.White,
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -495,9 +1088,9 @@ private fun ExpandedMediaContent(
 
                 Surface(
                     onClick = onUnpin,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(11.dp),
                     color = Color.White.copy(alpha = 0.08f),
-                    modifier = Modifier.height(34.dp)
+                    modifier = Modifier.height(32.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp),
@@ -508,13 +1101,13 @@ private fun ExpandedMediaContent(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Unpin",
                             tint = Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "Unpin",
                             color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }

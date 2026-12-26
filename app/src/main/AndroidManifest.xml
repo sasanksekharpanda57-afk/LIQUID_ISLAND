@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- STRICTLY OFFLINE: Zero INTERNET permission by design -->
+
     <!-- Draw floating pill overlay over the punch-hole camera cutout -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
@@ -15,7 +17,29 @@
     <!-- Show foreground service notification cleanly on Android 13+ -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Query media button receivers & launch intents for cached media apps (e.g., Brave Browser) -->
+    <!-- Optional: Screenshot Drop Shelf (MediaStore.Images observation) -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
+    <!-- Optional: Bluetooth connect animation (device name & battery level) -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <!-- Optional: Recent apps in Swipe App Dock -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- Optional: Edge-swipe screen brightness scrubbing -->
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- Optional: Local Wi-Fi Hotspot state check (no internet access) -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+
+    <!-- Query media button receivers, launchers, UPI apps & Essential Space share targets -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -23,6 +47,14 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.MEDIA_BUTTON" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="text/plain" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="image/*" />
         </intent>
     </queries>
 
@@ -50,6 +82,17 @@
             </intent-filter>
         </activity>
 
+        <!-- FileProvider for Screenshot Drop Shelf drag-and-drop & sharing -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- Foreground Service hosting the cutout-aware Dynamic Island overlay -->
         <service
             android:name=".service.OverlayForegroundService"
@@ -58,10 +101,10 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Renders a persistent cutout-aware floating media overlay pill over the display camera cutout when enabled by the user." />
+                android:value="Renders a persistent cutout-aware floating media and smart utility overlay pill over the display camera cutout when enabled by the user." />
         </service>
 
-        <!-- NotificationListenerService required to access MediaSessionManager active sessions -->
+        <!-- NotificationListenerService required for MediaSession, OTP Catcher, and Download Progress Ring -->
         <service
             android:name=".service.IslandNotificationListenerService"
             android:enabled="true"

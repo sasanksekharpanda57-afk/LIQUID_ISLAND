@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
@@ -28,13 +29,30 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.liquidisland.app.LiquidIslandApp
 import com.liquidisland.app.MainActivity
 import com.liquidisland.app.R
+import com.liquidisland.app.data.DoubleTapAction
 import com.liquidisland.app.data.MediaSessionRepository
+import com.liquidisland.app.data.ModuleSettings
+import com.liquidisland.app.data.ModuleSettingsRepository
 import com.liquidisland.app.data.PillConfig
 import com.liquidisland.app.data.PillConfigRepository
+import com.liquidisland.app.data.ReminderRepository
+import com.liquidisland.app.modules.AppDockManager
+import com.liquidisland.app.modules.ClipboardCatcherManager
+import com.liquidisland.app.modules.DockAppInfo
+import com.liquidisland.app.modules.DownloadProgressManager
+import com.liquidisland.app.modules.FlashlightManager
+import com.liquidisland.app.modules.OtpCatcherManager
+import com.liquidisland.app.modules.PoliteModeMonitor
+import com.liquidisland.app.modules.QuickActionsManager
+import com.liquidisland.app.modules.ScreenshotShelfManager
+import com.liquidisland.app.modules.SystemEventsMonitor
+import com.liquidisland.app.modules.TimerManager
 import com.liquidisland.app.ui.overlay.DynamicIslandOverlay
 import com.liquidisland.app.ui.overlay.IslandMode
+import com.liquidisland.app.ui.overlay.IslandTab
 import com.liquidisland.app.util.PermissionUtils
 import com.liquidisland.app.util.SafeLog
 import kotlinx.coroutines.CoroutineScope
@@ -46,15 +64,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
  * specialUse Foreground Service hosting the hardware-accelerated, cutout-aware
- * Dynamic Island WindowManager overlay pill.
- *
- * All WindowManager, ForegroundService, and permission transitions are strictly guarded
- * against crashes (e.g., revoked overlay permission, BadTokenException, dead binder).
+ * Dynamic Island WindowManager overlay pill and coordinating all modular Phase 2 managers.
  */
 class OverlayForegroundService : Service() {
 
@@ -66,14 +82,29 @@ class OverlayForegroundService : Service() {
     private var overlayLifecycleOwner: OverlayLifecycleOwner? = null
 
     private lateinit var configRepository: PillConfigRepository
+    private lateinit var moduleSettingsRepository: ModuleSettingsRepository
+    private lateinit var reminderRepository: ReminderRepository
+
     private val islandMode = MutableStateFlow(IslandMode.COMPACT)
+    private val activeTab = MutableStateFlow(IslandTab.LIVE)
+    private val swappedBubble = MutableStateFlow(false)
+    private val dockApps = MutableStateFlow<List<DockAppInfo>>(emptyList())
+
     private var currentConfig: PillConfig = PillConfig()
+    private var currentSettings: ModuleSettings = ModuleSettings()
     private var shrinkWindowJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
-        configRepository = PillConfigRepository(applicationContext)
+        val app = application as LiquidIslandApp
+        configRepository = app.pillConfigRepository
+        moduleSettingsRepository = app.moduleSettingsRepository
+        reminderRepository = app.reminderRepository
         MediaSessionRepository.init(applicationContext)
+        FlashlightManager.init(applicationContext)
+        SystemEventsMonitor.start(applicationContext)
+        PoliteModeMonitor.start(applicationContext)
+
         ensureNotificationChannel()
         startForegroundSafely()
         _isRunning.value = true
@@ -83,7 +114,7 @@ class OverlayForegroundService : Service() {
             getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         }.getOrNull()
 
-        observeConfigAndMode()
+        observeState()
         SafeLog.d(TAG, "OverlayForegroundService created")
     }
 
@@ -103,18 +134,29 @@ class OverlayForegroundService : Service() {
         return START_STICKY
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        PoliteModeMonitor.updateConfiguration(newConfig)
+        updateVisibilityForPoliteMode()
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         shrinkWindowJob?.cancel()
         detachOverlaySafely()
+        ScreenshotShelfManager.stopObserving()
+        ClipboardCatcherManager.stop()
+        SystemEventsMonitor.stop()
+        PoliteModeMonitor.stop()
+        FlashlightManager.release()
         serviceScope.cancel()
         _isRunning.value = false
         SafeLog.d(TAG, "OverlayForegroundService destroyed")
         super.onDestroy()
     }
 
-    private fun observeConfigAndMode() {
+    private fun observeState() {
         serviceScope.launch {
             configRepository.configFlow.collect { config ->
                 currentConfig = config
@@ -127,9 +169,31 @@ class OverlayForegroundService : Service() {
         }
 
         serviceScope.launch {
-            islandMode.collect { mode ->
+            moduleSettingsRepository.settingsFlow.collect { settings ->
+                currentSettings = settings
+                applyModuleSettings(settings)
+                updateVisibilityForPoliteMode()
+            }
+        }
+
+        serviceScope.launch {
+            combine(
+                PoliteModeMonitor.isLandscape,
+                OtpCatcherManager.otpState,
+                SystemEventsMonitor.bannerState,
+                QuickActionsManager.scrubHud,
+                TimerManager.state
+            ) { _, _, _, _, _ -> Unit }.collect {
+                updateVisibilityForPoliteMode()
+                if (islandMode.value == IslandMode.COMPACT) {
+                    updateLayoutParamsSafely(IslandMode.COMPACT)
+                }
+            }
+        }
+
+        serviceScope.launch {
+            combine(islandMode, activeTab) { mode, tab -> mode to tab }.collect { (mode, _) ->
                 if (mode == IslandMode.COMPACT) {
-                    // Wait for the spring collapse animation to finish before shrinking WindowManager bounds.
                     shrinkWindowJob?.cancel()
                     shrinkWindowJob = serviceScope.launch {
                         delay(COLLAPSE_RESIZE_DELAY_MS)
@@ -142,6 +206,38 @@ class OverlayForegroundService : Service() {
                     updateLayoutParamsSafely(mode)
                 }
             }
+        }
+    }
+
+    private fun applyModuleSettings(settings: ModuleSettings) {
+        ScreenshotShelfManager.setEnabled(applicationContext, settings.screenshotShelfEnabled)
+        ClipboardCatcherManager.setEnabled(applicationContext, settings.clipboardCatcherEnabled)
+        SystemEventsMonitor.bluetoothEnabled = settings.bluetoothAnimEnabled
+        SystemEventsMonitor.hotspotEnabled = settings.hotspotAnimEnabled
+        SystemEventsMonitor.chargingEnabled = settings.chargingAnimEnabled
+        OtpCatcherManager.setEnabled(settings.otpCatcherEnabled)
+        DownloadProgressManager.setEnabled(settings.downloadProgressEnabled)
+
+        if (settings.appDockEnabled) {
+            serviceScope.launch {
+                dockApps.value = AppDockManager.loadDockApps(
+                    context = applicationContext,
+                    source = settings.appDockSource,
+                    pinnedPackages = settings.pinnedPackages
+                )
+            }
+        } else {
+            dockApps.value = emptyList()
+        }
+    }
+
+    private fun updateVisibilityForPoliteMode() {
+        val view = overlayView ?: return
+        val shouldHide = PoliteModeMonitor.shouldAutoHide(currentSettings.politeModeEnabled) &&
+            islandMode.value == IslandMode.COMPACT
+        try {
+            view.visibility = if (shouldHide) View.GONE else View.VISIBLE
+        } catch (_: Throwable) {
         }
     }
 
@@ -203,8 +299,22 @@ class OverlayForegroundService : Service() {
 
                 setContent {
                     val config by configRepository.configFlow.collectAsState(initial = currentConfig)
+                    val settings by moduleSettingsRepository.settingsFlow.collectAsState(initial = currentSettings)
                     val mediaState by MediaSessionRepository.mediaState.collectAsState()
                     val mode by islandMode.collectAsState()
+                    val tab by activeTab.collectAsState()
+                    val screenshots by ScreenshotShelfManager.screenshots.collectAsState()
+                    val snippets by ClipboardCatcherManager.snippets.collectAsState()
+                    val reminders by reminderRepository.remindersFlow.collectAsState(initial = emptyList())
+                    val apps by dockApps.collectAsState()
+                    val torchState by FlashlightManager.state.collectAsState()
+                    val timerState by TimerManager.state.collectAsState()
+                    val downloadProgress by DownloadProgressManager.activeProgress.collectAsState()
+                    val otpState by OtpCatcherManager.otpState.collectAsState()
+                    val systemBanner by SystemEventsMonitor.bannerState.collectAsState()
+                    val scrubHud by QuickActionsManager.scrubHud.collectAsState()
+                    val isLocked by PoliteModeMonitor.isDeviceLocked.collectAsState()
+                    val swapped by swappedBubble.collectAsState()
 
                     Box(
                         modifier = Modifier.wrapContentSize(),
@@ -214,12 +324,39 @@ class OverlayForegroundService : Service() {
                             config = config,
                             mediaState = mediaState,
                             mode = mode,
-                            onTap = {
-                                islandMode.value = when (islandMode.value) {
-                                    IslandMode.COMPACT -> IslandMode.EXPANDED
-                                    IslandMode.EXPANDED -> IslandMode.COMPACT
-                                    IslandMode.EXTENDED -> IslandMode.COMPACT
+                            settings = settings,
+                            activeTab = tab,
+                            onSelectTab = { newTab ->
+                                activeTab.value = newTab
+                                if (newTab == IslandTab.SHELF && settings.clipboardCatcherEnabled) {
+                                    ClipboardCatcherManager.captureCurrentClipboard(applicationContext)
                                 }
+                            },
+                            onTap = {
+                                if (otpState.isActive && mode == IslandMode.COMPACT) {
+                                    if (!(settings.politeModeEnabled && isLocked)) {
+                                        OtpCatcherManager.copyAndDismiss(applicationContext)
+                                    }
+                                    return@DynamicIslandOverlay
+                                }
+                                islandMode.value = when (islandMode.value) {
+                                    IslandMode.COMPACT -> {
+                                        if (settings.appDockEnabled) {
+                                            serviceScope.launch {
+                                                dockApps.value = AppDockManager.loadDockApps(
+                                                    applicationContext,
+                                                    settings.appDockSource,
+                                                    settings.pinnedPackages
+                                                )
+                                            }
+                                        }
+                                        IslandMode.EXPANDED
+                                    }
+                                    IslandMode.EXPANDED, IslandMode.EXTENDED -> IslandMode.COMPACT
+                                }
+                            },
+                            onDoubleTap = {
+                                handleDoubleTapAction(settings)
                             },
                             onLongPress = {
                                 islandMode.value = when (islandMode.value) {
@@ -227,15 +364,9 @@ class OverlayForegroundService : Service() {
                                     IslandMode.EXTENDED -> IslandMode.COMPACT
                                 }
                             },
-                            onPlayPause = {
-                                MediaSessionRepository.onPlayPauseClicked(applicationContext)
-                            },
-                            onNext = {
-                                MediaSessionRepository.onNextClicked(applicationContext)
-                            },
-                            onPrevious = {
-                                MediaSessionRepository.onPreviousClicked(applicationContext)
-                            },
+                            onPlayPause = { MediaSessionRepository.onPlayPauseClicked(applicationContext) },
+                            onNext = { MediaSessionRepository.onNextClicked(applicationContext) },
+                            onPrevious = { MediaSessionRepository.onPreviousClicked(applicationContext) },
                             onOpenApp = {
                                 MediaSessionRepository.openActiveApp(applicationContext)
                                 islandMode.value = IslandMode.COMPACT
@@ -246,7 +377,48 @@ class OverlayForegroundService : Service() {
                             },
                             onCollapse = {
                                 islandMode.value = IslandMode.COMPACT
-                            }
+                                activeTab.value = IslandTab.LIVE
+                            },
+                            screenshots = screenshots,
+                            clipboardSnippets = snippets,
+                            reminders = reminders,
+                            onSaveReminder = { text, shared ->
+                                serviceScope.launch {
+                                    reminderRepository.addReminder(text, sharedToEssential = shared)
+                                }
+                            },
+                            onDeleteReminder = { id ->
+                                serviceScope.launch { reminderRepository.deleteReminder(id) }
+                            },
+                            dockApps = apps,
+                            onLaunchApp = { pkg ->
+                                AppDockManager.launchApp(applicationContext, pkg)
+                                islandMode.value = IslandMode.COMPACT
+                            },
+                            flashlightState = torchState,
+                            onToggleTorch = { FlashlightManager.toggle(applicationContext) },
+                            onTorchLevel = { level -> FlashlightManager.setStrengthLevel(applicationContext, level) },
+                            onLaunchUpi = {
+                                QuickActionsManager.launchUpiApp(applicationContext, settings.upiPackageName)
+                                islandMode.value = IslandMode.COMPACT
+                            },
+                            timerState = timerState,
+                            onStartTimer = { seconds, label -> TimerManager.startTimer(seconds, label) },
+                            onToggleTimer = { TimerManager.togglePauseResume() },
+                            onResetTimer = { TimerManager.reset() },
+                            downloadProgress = downloadProgress,
+                            otpState = otpState,
+                            onCopyOtp = { OtpCatcherManager.copyAndDismiss(applicationContext) },
+                            onDismissOtp = { OtpCatcherManager.dismiss() },
+                            systemBanner = systemBanner,
+                            onDismissBanner = { SystemEventsMonitor.dismissBanner() },
+                            scrubHud = scrubHud,
+                            onEdgeSwipeScrub = { scrubMode, fraction ->
+                                QuickActionsManager.scrub(applicationContext, scrubMode, fraction)
+                            },
+                            isLocked = isLocked,
+                            swappedBubble = swapped,
+                            onSwapBubble = { swappedBubble.value = !swappedBubble.value }
                         )
                     }
                 }
@@ -258,11 +430,35 @@ class OverlayForegroundService : Service() {
             overlayLifecycleOwner = lifecycleOwner
             overlayView = composeView
             layoutParams = params
+            updateVisibilityForPoliteMode()
             SafeLog.d(TAG, "Overlay view attached with hardware acceleration")
         } catch (t: Throwable) {
             SafeLog.e(TAG, "Failed adding overlay view to WindowManager", t)
             _lastError.value = "Overlay attach error: ${t.localizedMessage ?: t.javaClass.simpleName}"
             detachOverlaySafely()
+        }
+    }
+
+    private fun handleDoubleTapAction(settings: ModuleSettings) {
+        when (settings.doubleTapAction) {
+            DoubleTapAction.TOGGLE_EXPAND -> {
+                islandMode.value = if (islandMode.value == IslandMode.COMPACT) IslandMode.EXPANDED else IslandMode.COMPACT
+            }
+            DoubleTapAction.OPEN_UPI -> {
+                QuickActionsManager.launchUpiApp(applicationContext, settings.upiPackageName)
+            }
+            DoubleTapAction.TOGGLE_FLASHLIGHT -> {
+                FlashlightManager.toggle(applicationContext)
+            }
+            DoubleTapAction.OPEN_SHELF -> {
+                activeTab.value = IslandTab.SHELF
+                islandMode.value = IslandMode.EXPANDED
+            }
+            DoubleTapAction.OPEN_REMINDER -> {
+                activeTab.value = IslandTab.NOTE
+                islandMode.value = IslandMode.EXPANDED
+            }
+            DoubleTapAction.NONE -> Unit
         }
     }
 
@@ -315,23 +511,43 @@ class OverlayForegroundService : Service() {
 
     private fun buildLayoutParams(config: PillConfig, mode: IslandMode): WindowManager.LayoutParams {
         val density = resources.displayMetrics.density
-        val glowPaddingDp = if (mode == IslandMode.COMPACT) 8f else 20f
-        val targetWidthDp = when (mode) {
-            IslandMode.COMPACT -> config.widthDp + glowPaddingDp
-            IslandMode.EXPANDED -> 320f + glowPaddingDp
-            IslandMode.EXTENDED -> 332f + glowPaddingDp
+        val hasTransientBanner = mode == IslandMode.COMPACT && (
+            QuickActionsManager.scrubHud.value.visible ||
+                OtpCatcherManager.otpState.value.isActive ||
+                SystemEventsMonitor.bannerState.value.isActive
+            )
+        val extraBubbleDp = if (currentSettings.splitPillEnabled && mode == IslandMode.COMPACT) 46f else 0f
+        val extraTimerDp = if (TimerManager.state.value.isActive && mode == IslandMode.COMPACT) 36f else 0f
+        val glowPaddingDp = if (mode == IslandMode.COMPACT && !hasTransientBanner) 10f else 22f
+
+        val targetWidthDp = when {
+            mode == IslandMode.EXTENDED -> 336f + glowPaddingDp
+            mode == IslandMode.EXPANDED -> 328f + glowPaddingDp
+            hasTransientBanner -> 276f + glowPaddingDp
+            else -> config.widthDp + extraTimerDp + extraBubbleDp + glowPaddingDp
         }
-        val targetHeightDp = when (mode) {
-            IslandMode.COMPACT -> config.heightDp + glowPaddingDp
-            IslandMode.EXPANDED -> 132f + glowPaddingDp
-            IslandMode.EXTENDED -> 182f + glowPaddingDp
+        val targetHeightDp = when {
+            mode == IslandMode.EXTENDED -> 208f + glowPaddingDp
+            mode == IslandMode.EXPANDED -> 196f + glowPaddingDp
+            OtpCatcherManager.otpState.value.isActive -> 62f + glowPaddingDp
+            SystemEventsMonitor.bannerState.value.isActive -> 52f + glowPaddingDp
+            QuickActionsManager.scrubHud.value.visible -> 44f + glowPaddingDp
+            else -> config.heightDp + glowPaddingDp
         }
 
-        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+        // Temporarily allow focus ONLY when user opens the Note / Reminder text input tab.
+        val allowKeyboardInput = mode != IslandMode.COMPACT &&
+            activeTab.value == IslandTab.NOTE &&
+            currentSettings.essentialBridgeEnabled
+
+        var flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+
+        if (!allowKeyboardInput) {
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
 
         return WindowManager.LayoutParams(
             (targetWidthDp * density).roundToInt(),

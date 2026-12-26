@@ -7,11 +7,15 @@ import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.liquidisland.app.data.MediaSessionRepository
+import com.liquidisland.app.modules.DownloadProgressManager
+import com.liquidisland.app.modules.OtpCatcherManager
 import com.liquidisland.app.util.SafeLog
 
 /**
- * NotificationListenerService powering active MediaSession observation and
- * secondary notification-based MediaSession.Token discovery (e.g., Brave Browser).
+ * NotificationListenerService powering:
+ * 1. Active MediaSession observation & Brave Browser pause/dismissal fix (Phase 1)
+ * 2. Offline OTP Catcher local notification parsing (Phase 2, zero INTERNET)
+ * 3. Live Download Progress Ring mirroring ongoing progress bars (Phase 2)
  */
 class IslandNotificationListenerService : NotificationListenerService() {
 
@@ -20,7 +24,7 @@ class IslandNotificationListenerService : NotificationListenerService() {
         try {
             val componentName = ComponentName(this, IslandNotificationListenerService::class.java)
             MediaSessionRepository.onListenerConnected(applicationContext, componentName)
-            scanActiveNotificationsForMedia()
+            scanActiveNotifications()
             SafeLog.d(TAG, "NotificationListener connected")
         } catch (t: Throwable) {
             SafeLog.e(TAG, "Error in onListenerConnected", t)
@@ -30,6 +34,7 @@ class IslandNotificationListenerService : NotificationListenerService() {
     override fun onListenerDisconnected() {
         try {
             MediaSessionRepository.onListenerDisconnected()
+            DownloadProgressManager.clearAll()
             SafeLog.d(TAG, "NotificationListener disconnected")
         } catch (t: Throwable) {
             SafeLog.e(TAG, "Error in onListenerDisconnected", t)
@@ -38,14 +43,50 @@ class IslandNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        if (sbn == null) return
+        if (sbn == null || sbn.packageName == packageName) return
         try {
-            val token = extractMediaSessionToken(sbn.notification)
+            val notification = sbn.notification ?: return
+            val pkg = sbn.packageName.orEmpty()
+
+            // Phase 1: Media session discovery
+            val token = extractMediaSessionToken(notification)
             if (token != null) {
                 MediaSessionRepository.onMediaNotificationToken(
                     context = applicationContext,
                     token = token,
-                    packageName = sbn.packageName.orEmpty()
+                    packageName = pkg
+                )
+            }
+
+            val extras = notification.extras
+            val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            val text = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+                ?: extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+
+            // Phase 2: Offline OTP Catcher (local only, zero network)
+            if (title.isNotBlank() || text.isNotBlank()) {
+                OtpCatcherManager.inspectNotification(
+                    title = title,
+                    body = text,
+                    sourceLabel = resolveAppLabel(pkg)
+                )
+            }
+
+            // Phase 2: Live Download Progress Ring
+            if (extras != null) {
+                val max = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
+                val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
+                val indeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
+                val isOngoing = sbn.isOngoing || (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
+                DownloadProgressManager.updateFromNotification(
+                    key = sbn.key.orEmpty(),
+                    packageName = pkg,
+                    appLabel = resolveAppLabel(pkg),
+                    title = title.ifBlank { text },
+                    progress = progress,
+                    max = max,
+                    indeterminate = indeterminate,
+                    isOngoing = isOngoing
                 )
             }
         } catch (t: Throwable) {
@@ -57,6 +98,8 @@ class IslandNotificationListenerService : NotificationListenerService() {
         if (sbn == null) return
         try {
             val pkg = sbn.packageName ?: return
+            sbn.key?.let { DownloadProgressManager.removeByKey(it) }
+
             val hasToken = extractMediaSessionToken(sbn.notification) != null
             if (hasToken || pkg == MediaSessionRepository.mediaState.value.packageName) {
                 // Repository keeps the media pill pinned from cache (Brave Browser fix).
@@ -70,25 +113,49 @@ class IslandNotificationListenerService : NotificationListenerService() {
     override fun onDestroy() {
         try {
             MediaSessionRepository.onListenerDisconnected()
+            DownloadProgressManager.clearAll()
         } catch (t: Throwable) {
             SafeLog.w(TAG, "Error cleaning up in onDestroy", t)
         }
         super.onDestroy()
     }
 
-    private fun scanActiveNotificationsForMedia() {
+    private fun scanActiveNotifications() {
         try {
             val active = activeNotifications ?: return
             for (sbn in active) {
-                val token = extractMediaSessionToken(sbn.notification) ?: continue
-                MediaSessionRepository.onMediaNotificationToken(
-                    context = applicationContext,
-                    token = token,
-                    packageName = sbn.packageName.orEmpty()
-                )
+                if (sbn.packageName == packageName) continue
+                val notification = sbn.notification ?: continue
+                val token = extractMediaSessionToken(notification)
+                if (token != null) {
+                    MediaSessionRepository.onMediaNotificationToken(
+                        context = applicationContext,
+                        token = token,
+                        packageName = sbn.packageName.orEmpty()
+                    )
+                }
+                val extras = notification.extras ?: continue
+                val max = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
+                val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
+                val indeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
+                val isOngoing = sbn.isOngoing || (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
+                if (isOngoing && (indeterminate || max > 0)) {
+                    val pkg = sbn.packageName.orEmpty()
+                    val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+                    DownloadProgressManager.updateFromNotification(
+                        key = sbn.key.orEmpty(),
+                        packageName = pkg,
+                        appLabel = resolveAppLabel(pkg),
+                        title = title,
+                        progress = progress,
+                        max = max,
+                        indeterminate = indeterminate,
+                        isOngoing = true
+                    )
+                }
             }
         } catch (t: Throwable) {
-            SafeLog.w(TAG, "Failed scanning active notifications for media tokens", t)
+            SafeLog.w(TAG, "Failed scanning active notifications", t)
         }
     }
 
@@ -104,6 +171,16 @@ class IslandNotificationListenerService : NotificationListenerService() {
         } catch (t: Throwable) {
             SafeLog.w(TAG, "Failed extracting EXTRA_MEDIA_SESSION token", t)
             null
+        }
+    }
+
+    private fun resolveAppLabel(packageName: String): String {
+        if (packageName.isBlank()) return "App"
+        return try {
+            val info = packageManager.getApplicationInfo(packageName, 0)
+            packageManager.getApplicationLabel(info).toString()
+        } catch (_: Throwable) {
+            packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
         }
     }
 

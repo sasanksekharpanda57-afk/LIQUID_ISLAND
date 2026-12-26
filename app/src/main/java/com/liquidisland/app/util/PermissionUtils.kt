@@ -2,6 +2,7 @@ package com.liquidisland.app.util
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -9,19 +10,24 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.liquidisland.app.service.IslandNotificationListenerService
 
 /**
- * Snapshot of all permissions required for Phase 1 operation.
+ * Snapshot of core (Phase 1) and optional (Phase 2) permissions.
  */
 data class PermissionStatus(
     val overlayGranted: Boolean = false,
     val notificationAccessGranted: Boolean = false,
     val batteryOptimizationIgnored: Boolean = false,
-    val postNotificationsGranted: Boolean = true
+    val postNotificationsGranted: Boolean = true,
+    val mediaImagesGranted: Boolean = false,
+    val bluetoothConnectGranted: Boolean = false,
+    val usageStatsGranted: Boolean = false,
+    val writeSettingsGranted: Boolean = false
 ) {
     val allCoreGranted: Boolean
         get() = overlayGranted && notificationAccessGranted && batteryOptimizationIgnored
@@ -34,7 +40,11 @@ object PermissionUtils {
         overlayGranted = hasOverlayPermission(context),
         notificationAccessGranted = hasNotificationListenerPermission(context),
         batteryOptimizationIgnored = isIgnoringBatteryOptimizations(context),
-        postNotificationsGranted = hasPostNotificationsPermission(context)
+        postNotificationsGranted = hasPostNotificationsPermission(context),
+        mediaImagesGranted = hasMediaImagesPermission(context),
+        bluetoothConnectGranted = hasBluetoothConnectPermission(context),
+        usageStatsGranted = hasUsageStatsPermission(context),
+        writeSettingsGranted = hasWriteSettingsPermission(context)
     )
 
     fun hasOverlayPermission(context: Context): Boolean {
@@ -76,13 +86,45 @@ object PermissionUtils {
 
     fun hasPostNotificationsPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return checkRuntime(context, Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    fun mediaImagesPermissionName(): String {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+    }
+
+    fun hasMediaImagesPermission(context: Context): Boolean {
+        return checkRuntime(context, mediaImagesPermissionName())
+    }
+
+    fun hasBluetoothConnectPermission(context: Context): Boolean {
+        return checkRuntime(context, Manifest.permission.BLUETOOTH_CONNECT)
+    }
+
+    fun hasUsageStatsPermission(context: Context): Boolean {
         return try {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
+            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+            val mode = appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+            mode == AppOpsManager.MODE_ALLOWED
         } catch (t: Throwable) {
-            SafeLog.e(TAG, "Failed checking POST_NOTIFICATIONS permission", t)
+            SafeLog.w(TAG, "Failed checking usage stats permission", t)
+            false
+        }
+    }
+
+    fun hasWriteSettingsPermission(context: Context): Boolean {
+        return try {
+            Settings.System.canWrite(context)
+        } catch (t: Throwable) {
+            SafeLog.w(TAG, "Failed checking WRITE_SETTINGS permission", t)
             false
         }
     }
@@ -117,6 +159,22 @@ object PermissionUtils {
         launchSafely(context, primary, fallback)
     }
 
+    fun openUsageAccessSettings(context: Context) {
+        val primary = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        launchSafely(context, primary, fallback)
+    }
+
+    fun openWriteSettings(context: Context) {
+        val primary = Intent(
+            Settings.ACTION_MANAGE_WRITE_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val fallback = createAppInfoIntent(context)
+        launchSafely(context, primary, fallback)
+    }
+
     /**
      * Opens the app's system info page so sideloaded APK users on Android 13+ can tap
      * the top-right overflow menu (⋮) -> "Allow restricted settings".
@@ -129,6 +187,15 @@ object PermissionUtils {
     }
 
     fun isAndroid13OrHigher(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+    private fun checkRuntime(context: Context, permission: String): Boolean {
+        return try {
+            ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+        } catch (t: Throwable) {
+            SafeLog.e(TAG, "Failed checking permission $permission", t)
+            false
+        }
+    }
 
     private fun createAppInfoIntent(context: Context): Intent {
         return Intent(
